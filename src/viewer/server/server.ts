@@ -1,7 +1,7 @@
 // Local review server: 127.0.0.1 only, Host-checked, client bundle built in memory at start.
 
 import { join } from "node:path";
-import { type Review, loadReview, loadStory } from "../../format/review.ts";
+import { type ReportLoad, type Review, loadReport, loadReview, loadStory } from "../../format/review.ts";
 import type { Finding } from "../../format/refs.ts";
 import type { Story } from "../../format/story.ts";
 import { Source } from "./source.ts";
@@ -43,16 +43,17 @@ export async function startServer(dirArg: string, port = 0): Promise<Started> {
   const src = new Source(r.repo, r.manifest);
   const files = await clientAssets();
 
-  /** Story and findings are re-read on every request, so edits to story.json show on reload. */
-  async function current(): Promise<{ story: Story | null; findings: Finding[] }> {
+  /** Story, findings and review are re-read on every request, so edits to story.json and review.json show on reload. */
+  async function current(): Promise<{ story: Story | null; findings: Finding[]; report: ReportLoad }> {
     await src.loadAll();
+    const report = loadReport(r);
     const s = loadStory(r);
-    if (!s.present) return { story: null, findings: [] };
+    if (!s.present) return { story: null, findings: [], report };
     if (s.story) {
       const ctx = s.story.nodes.flatMap((n) => (n.refs ?? []).map((x) => x.file));
       await src.loadHead(ctx);
     }
-    return { story: s.story ?? null, findings: s.findings };
+    return { story: s.story ?? null, findings: s.findings, report };
   }
 
   const server = Bun.serve({
@@ -66,8 +67,8 @@ export async function startServer(dirArg: string, port = 0): Promise<Started> {
       const url = new URL(req.url);
       try {
         if (url.pathname === "/api/view" && req.method === "GET") {
-          const { story, findings } = await current();
-          return json(buildView({ manifest: r.manifest, story, findings, reviewed: readState(r.dir), src }));
+          const { story, findings, report } = await current();
+          return json(buildView({ manifest: r.manifest, story, findings, report, reviewed: readState(r.dir), src }));
         }
         if (url.pathname === "/api/rows" && req.method === "GET") {
           const path = url.searchParams.get("path") ?? "";

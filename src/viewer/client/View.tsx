@@ -6,7 +6,20 @@ import type { Tok } from "../types.ts";
 export type RowV =
   | { ln: true; cls: string; o: string | number; n: string | number; sg: string; toks: Tok[]; anc: string }
   | { hh: true; label: string; adds: number; dels: number; cls: string; btn: string; toggle: () => void }
-  | { gap: true; text: string; act: (() => void) | null };
+  | { gap: true; text: string; act: (() => void) | null }
+  | { note: NoteV };
+
+/** A review finding as drawn. `cls` carries the priority colour. */
+export type NoteV = { id: string; cls: string; pri: string; basis: string; title: string; body: string; loc: string };
+
+export type ReviewV =
+  | { state: "none" }
+  | { state: "invalid"; errors: string[]; more: number }
+  | {
+    state: "ok"; verdict: string; verdictCls: string; summary: string;
+    checks: { cls: string; result: string; command: string; at: string; note: string }[];
+    findings: { id: string; cls: string; pri: string; title: string; loc: string; go: () => void }[];
+  };
 
 export type FileV = { path: string; note: string; adds: number; dels: number; ws: string; hasStat: boolean; rows: RowV[] };
 
@@ -15,6 +28,8 @@ export type CardV = {
   hasStats: boolean; adds: number; dels: number; isCtx: boolean; ctxRange: string;
   go: () => void; toggle: () => void; done: boolean; rvLabel: string; partial: string;
   foldable: boolean; files: FileV[]; foldText: string; foldBtn: string; fold: () => void; farMeta: string;
+  /** Findings drawn above the fold bar: all of the card's, while it is folded. */
+  notes: NoteV[]; farFind: string; farFindCls: string;
 };
 
 export type StepV = { n: number; title: string; text: string; first: string; cls: string; go: () => void };
@@ -29,7 +44,7 @@ export type ViewProps = {
   palette: CSSProperties[];
   ovCls: string; prTitle: string; prSummary: string; know: string[]; prMeta: string;
   banner: { level: string; text: string; findings: string[]; more: number } | null;
-  ovFarLine: string; ovHeading: string;
+  ovFarLine: string; ovHeading: string; review: ReviewV;
   ovGroups: {
     key: string; n: string; title: string; warn: string; meta: string; pct: number; prog: string; go: () => void;
     steps: { n: number; title: string; cls: string; go: () => void }[];
@@ -64,7 +79,19 @@ const LegendItem = ({ kind, children, dot }: { kind: string; children: ReactNode
   </div>
 );
 
+/** One finding. Text only: the body goes through Prose, the rest is plain text nodes. */
+function Note({ n }: { n: NoteV }) {
+  return (
+    <div className={"note " + n.cls} data-note={n.id}>
+      <div className="nhead"><span className="np">{n.pri}</span><span className="nbasis">{n.basis}</span><b className="ntitle">{n.title}</b></div>
+      <p className="nbody"><Prose text={n.body} /></p>
+      <code className="nloc">{n.loc}</code>
+    </div>
+  );
+}
+
 function Row({ r, palette }: { r: RowV; palette: CSSProperties[] }) {
+  if ("note" in r) return <Note n={r.note} />;
   if ("ln" in r) {
     return (
       <div className={"ln " + r.cls} data-anc={r.anc || undefined}>
@@ -98,6 +125,7 @@ function Card({ c, palette }: { c: CardV; palette: CSSProperties[] }) {
         <div className="cfar-m">{c.farMeta}</div>
         <div className="cfar-t">{c.title}</div>
         {c.done && <div className="cfar-d">✓ Reviewed</div>}
+        {c.farFind && <div className={"cfar-f " + c.farFindCls}>{c.farFind}</div>}
       </div>
       <header className="chead">
         <span className="kind">{c.kindLabel}</span>
@@ -119,6 +147,7 @@ function Card({ c, palette }: { c: CardV; palette: CSSProperties[] }) {
           <span><b>Pay attention:</b> <Prose text={a} /></span>
         </div>
       ))}
+      {c.notes.length > 0 && <div className="cnotes">{c.notes.map((n) => <Note key={n.id} n={n} />)}</div>}
       {c.foldable && (
         <div className="foldbar"><span>{c.foldText}</span><button onClick={c.fold}>{c.foldBtn}</button></div>
       )}
@@ -236,6 +265,52 @@ export default function View(v: ViewProps) {
               <div className="know">
                 <h3>Know this first</h3>
                 <ul>{v.know.map((k, i) => <li key={i}><Prose text={k} /></li>)}</ul>
+              </div>
+            )}
+            {v.review.state === "none" && (
+              <p className="rvnone">No review yet. To get one, give REVIEW.md from the review directory to an agent.</p>
+            )}
+            {v.review.state === "invalid" && (
+              <>
+                <h3 className="ovh">Review</h3>
+                <div className="banner error" role="alert">
+                  <b>review.json has errors, so no finding is shown. Fix it and reload.</b>
+                  <ul>
+                    {v.review.errors.map((f, i) => <li key={i}>{f}</li>)}
+                    {v.review.more > 0 && <li>and {v.review.more} more (run codestory validate --review)</li>}
+                  </ul>
+                </div>
+              </>
+            )}
+            {v.review.state === "ok" && (
+              <div className="rvw">
+                <h3 className="ovh">Review</h3>
+                <p className="rvsum"><span className={"rvv " + v.review.verdictCls}>{v.review.verdict}</span><Prose text={v.review.summary} /></p>
+                {v.review.checks.length === 0
+                  ? <p className="rvempty">No checks were run.</p>
+                  : (
+                    <ul className="rvchecks">
+                      {v.review.checks.map((c, i) => (
+                        <li key={i}>
+                          <span className={"rvr " + c.cls}>{c.result}</span>
+                          <span><code>{c.command}</code><span className="rvat">at {c.at}</span>{c.note && <span className="rvcn">{c.note}</span>}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                {v.review.findings.length === 0
+                  ? <p className="rvempty">No findings.</p>
+                  : (
+                    <ol className="rvfinds">
+                      {v.review.findings.map((f) => (
+                        <li key={f.id}>
+                          <button className={"rvf " + f.cls} onClick={f.go}>
+                            <span className="np">{f.pri}</span><span className="rvft">{f.title}</span><code className="nloc">{f.loc}</code>
+                          </button>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
               </div>
             )}
             <h3 className="ovh">{v.ovHeading}</h3>

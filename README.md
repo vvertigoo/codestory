@@ -18,18 +18,26 @@ bun link        # puts `codestory` on your PATH
 Run these inside any git repository:
 
 ```sh
-codestory prepare <base> <head>          # writes .codestory/<base>-<head>/
-codestory validate <reviewDir> [--json]  # checks story.json against the diff
+codestory prepare <base> <head> [--no-run]          # writes .codestory/<base>-<head>/
+codestory validate <reviewDir> [--review] [--json]  # checks story.json (or review.json) against the diff
 codestory open [<reviewDir>] [--port N] [--no-browser]
 ```
 
-`prepare` writes `manifest.json`, `diff.txt`, `story.schema.json` and `PROMPT.md` into the review directory. It also adds `.codestory/` to the repository's local `info/exclude`. `open` starts a viewer on `127.0.0.1`; with no directory it opens the most recently prepared review. Without a valid `story.json` the viewer shows the diff one file per card.
+`prepare` writes `manifest.json`, `diff.txt`, `story.schema.json`, `PROMPT.md`, `review.schema.json` and `REVIEW.md` into the review directory. It also adds `.codestory/` to the repository's local `info/exclude`. `open` starts a viewer on `127.0.0.1`; with no directory it opens the most recently prepared review. Without a valid `story.json` the viewer shows the diff one file per card.
 
 Whitespace and line-ending differences are not treated as changes (`git diff --ignore-all-space`), so a reformatted file shows only the lines whose code changed. The viewer counts the ignored lines per file (`~N whitespace`) and marks each with `~` in the gutter. A file that changed only in whitespace is one folded note.
 
 To have an agent write the story, give it this one sentence:
 
 > Run `codestory prepare <base> <head>`, follow the PROMPT.md it writes, and run `codestory validate` until it passes.
+
+To have a second agent review the diff for bugs, give it this one:
+
+> Run `codestory prepare <base> <head>`, follow the REVIEW.md it writes, and run `codestory validate <dir> --review` until it passes.
+
+The two agents do not depend on each other and can run at the same time. The review agent writes `review.json`: a verdict, the checks it ran, and findings. The viewer lists them on the overview and shows each finding under the lines it is about. An invalid `review.json` shows its errors and no finding.
+
+**The default review prompt tells the agent to install and run the PR's code** (in a temporary git worktree outside the repository), with your user's privileges. On a PR you do not trust, either run the agent in a sandbox, or use `codestory prepare <base> <head> --no-run`: that prompt tells the agent to review by reading only. codestory itself never runs anything from the diff or from `review.json`.
 
 Review progress is saved in `state.json` in the review directory.
 

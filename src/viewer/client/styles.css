@@ -110,6 +110,7 @@ a{color:#0969DA}a:hover{color:#0550AE}
 .cfar-m{font-weight:600;font-size:calc(11px * var(--inv));color:#59636E;text-transform:uppercase;letter-spacing:.04em}
 .cfar-t{font-weight:700;font-size:calc(15px * var(--inv));line-height:1.15;color:#1F2328;margin-top:calc(3px * var(--inv));overflow-wrap:anywhere}
 .cfar-d{font-weight:600;font-size:calc(11px * var(--inv));color:#1A7F37;margin-top:calc(3px * var(--inv))}
+.cfar-f{font-weight:700;font-size:calc(11px * var(--inv));color:var(--fc);margin-top:calc(3px * var(--inv))}
 .far .cfar,.far .gfar{display:block}
 .far .ghead{visibility:hidden}
 .far .sfar{display:-webkit-box}
@@ -127,6 +128,8 @@ a{color:#0969DA}a:hover{color:#0550AE}
 .far .card.cur{box-shadow:0 0 0 calc(3px * var(--inv)) #0969DA}
 .far .card.nx{outline-width:calc(2px * var(--inv));outline-offset:calc(8px * var(--inv))}
 .far .ovfar{display:flex}
+.far .note,.far .note *{color:transparent;background:transparent}
+.far .note{background:color-mix(in srgb,var(--fc) 30%,#fff)}
 
 /* arrows */
 /* Stacking inside .world: groups < arrow lines (1) < cards (2) < arrow ends and labels (3). .arrows takes no z-index, so its children layer among the cards. */
@@ -220,3 +223,35 @@ kbd{display:inline-block;min-width:18px;padding:1px 5px;border:1px solid #D0D7DE
 .fhead .fnote{font-weight:500;color:#7A5400;margin-left:8px}
 .fhead .fws{color:#9A6700;margin-right:10px}
 .fhead .fpath{overflow-wrap:anywhere;min-width:0}
+
+/* review findings: priority colours are their own set, apart from arrow colours and the amber of "Pay attention" */
+.fp0{--fc:#A40E26}.fp1{--fc:#BF3989}.fp2{--fc:#1B7C83}.fp3{--fc:#4D6480}
+.note{box-sizing:border-box;padding:10px 14px 10px 12px;border-left:4px solid var(--fc);border-top:1px solid #E1E6EB;border-bottom:1px solid #E1E6EB;background:color-mix(in srgb,var(--fc) 6%,#fff);font:400 13.5px/1.5 Inter,system-ui,sans-serif;color:#1F2328;overflow-wrap:anywhere}
+.nhead{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:baseline}
+.np{flex:none;padding:1px 6px;border-radius:5px;background:var(--fc);color:#fff;font:700 11px/1.5 'JetBrains Mono',ui-monospace,monospace}
+.nbasis{flex:none;font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:#59636E}
+.ntitle{font-weight:600;min-width:0}
+.nbody{margin:4px 0 6px;color:#424A53}
+.nloc{font:500 12px 'JetBrains Mono',ui-monospace,monospace;color:#59636E;user-select:all;overflow-wrap:anywhere}
+.cnotes{margin:0 16px 12px;border-radius:8px;overflow:hidden;border:1px solid #E1E6EB}
+.cnotes .note{border-top:0;border-bottom:0}
+.cnotes .note+.note{border-top:1px solid #E1E6EB}
+.ln.fd::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--fc)}
+.rvw{margin:0 0 24px}
+.rvnone{margin:0 0 24px;font-size:13px;color:#59636E}
+.rvsum{margin:0 0 12px;font-size:14px;line-height:1.55;color:#1F2328}
+.rvv{display:inline-block;margin-right:8px;padding:1px 8px;border-radius:6px;font-size:12px;font-weight:700;letter-spacing:.03em;text-transform:uppercase}
+.rvv.correct{background:#DAFBE1;color:#116329}
+.rvv.incorrect{background:#FFEBE9;color:#82071E}
+.rvempty{margin:0 0 8px;font-size:13px;color:#59636E}
+.rvchecks,.rvfinds{list-style:none;margin:0 0 12px;padding:0;display:flex;flex-direction:column;gap:4px}
+.rvchecks li{display:grid;grid-template-columns:64px minmax(0,1fr);gap:8px;align-items:baseline;font-size:13px;line-height:1.5;color:#424A53;overflow-wrap:anywhere}
+.rvchecks code{font:500 12.5px 'JetBrains Mono',ui-monospace,monospace;color:#1F2328}
+.rvr{font:600 11px/1.6 'JetBrains Mono',ui-monospace,monospace;text-align:center;border-radius:5px;background:#EEF1F4;color:#424A53}
+.rvr.pass{background:#DAFBE1;color:#116329}
+.rvr.fail{background:#FFEBE9;color:#82071E}
+.rvat{margin-left:8px;font-size:12px;color:#59636E}
+.rvcn{display:block;color:#59636E}
+.rvf{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;align-items:baseline;width:100%;padding:6px 10px;border:1px solid #D0D7DE;border-left:4px solid var(--fc);border-radius:8px;background:#fff;text-align:left;font:500 14px/1.4 Inter,system-ui,sans-serif;color:#1F2328;cursor:pointer}
+.rvf:hover{border-color:var(--fc)}
+.rvf .nloc{grid-column:2;user-select:none}

@@ -18,6 +18,8 @@ export type CardKind = "logic" | "interface" | "data" | "test" | "config" | "doc
 export type ViewCard = {
   id: string; group: string; kind: CardKind; title: string; why: string; attention: string[];
   folded: boolean; markKeys: string[]; files: ViewFile[];
+  /** Review findings shown on this card. */
+  notes: ViewNote[];
 };
 /** Caption of one story step. `n` runs 1..N across the story in tour order. */
 export type ViewStep = { n: number; title: string; text: string };
@@ -27,6 +29,18 @@ export type ViewGroup = { id: string; n: number; warn: boolean; title: string; s
 export type ArrowKind = "flow" | "uses" | "tests" | "configures" | "related";
 export type End = { card: string; path?: string; line?: number; side?: "old" | "new" };
 export type ViewArrow = { id: string; kind: ArrowKind; label?: string; from: End; to: End };
+/** A review finding placed on a card. `row` is the unified row index it is drawn after; -1 = under the file header. */
+export type ViewNote = {
+  id: string; priority: 0 | 1 | 2 | 3; basis: "reproduced" | "traced"; title: string; body: string;
+  path: string; lines?: [number, number]; side: "old" | "new"; row: number;
+};
+export type ViewCheck = { command: string; at: "head" | "base"; result: "pass" | "fail" | "not-run"; note?: string };
+/** review.json as shown: absent, rejected by the validator (nothing of it is drawn), or valid. */
+export type ViewReview =
+  | { state: "none" }
+  | { state: "invalid"; errors: string[] }
+  /** `notes`: note ids, by priority, then tour position. */
+  | { state: "ok"; verdict: "correct" | "incorrect"; summary: string; checks: ViewCheck[]; notes: string[] };
 export type ViewData = {
   pr: { title: string; summary: string; context: string[]; base: string; head: string; files: number; adds: number; dels: number; ws: number };
   banner?: { level: "warn" | "error"; text: string; findings: string[] };
@@ -38,4 +52,5 @@ export type ViewData = {
   cards: ViewCard[];
   arrows: ViewArrow[];
   reviewed: string[];
+  review: ViewReview;
 };

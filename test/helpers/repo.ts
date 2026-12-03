@@ -62,12 +62,13 @@ export function demoRepo(): TempRepo & { base: string; head: string } {
   return { ...r, base, head };
 }
 
-/** Fills {{base}}, {{head}}, {{manifest}} in a story template. */
+/** Fills {{base}}, {{head}}, {{manifest}} in a story or review template. */
 export function fillStory(template: string, vars: { base: string; head: string; manifest: string }): string {
   return template.replace(/\{\{(base|head|manifest)\}\}/g, (_, k: keyof typeof vars) => vars[k]);
 }
 
 export const demoStoryTemplate = () => readFileSync(join(FIXTURES, "demo/story.json"), "utf8");
+export const demoReviewTemplate = () => readFileSync(join(FIXTURES, "demo/review.json"), "utf8");
 
 const lines = (n: number, f: (i: number) => string) => Array.from({ length: n }, (_, i) => f(i + 1)).join("\n") + "\n";
 

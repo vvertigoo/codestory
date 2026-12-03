@@ -1,13 +1,14 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { prepare } from "../src/cli/prepare.ts";
 import { buildManifest, type Manifest } from "../src/format/manifest.ts";
-import { headLineCount, loadReview, loadStory, type Review } from "../src/format/review.ts";
+import { type Report, ReportSchema } from "../src/format/report.ts";
+import { headLineCount, loadReport, loadReview, loadStory, type Review } from "../src/format/review.ts";
 import { unifiedRows } from "../src/format/rows.ts";
 import type { Story, StoryEdge, StoryNode } from "../src/format/story.ts";
 import { validateStory } from "../src/format/validate.ts";
-import { demoRepo, demoStoryTemplate, edgeRepo, fillStory, git, type TempRepo } from "./helpers/repo.ts";
+import { demoRepo, demoReviewTemplate, demoStoryTemplate, edgeRepo, fillStory, git, type TempRepo } from "./helpers/repo.ts";
 
 type Fixture = TempRepo & { base: string; head: string };
 
@@ -148,5 +149,77 @@ describe("validator", () => {
       (s) => { s.concerns[0]!.steps[0]!.text = "x".repeat(281); },
     ];
     for (const mut of muts) expect(codes(mut)).toContain("E_SCHEMA");
+  });
+});
+
+describe("review validator", () => {
+  let r: Fixture;
+  let rev: Review;
+  let base: Report;
+  beforeAll(() => {
+    r = demoRepo();
+    rev = loadReview(prepare(r.dir, r.base, r.head));
+    // Test fixture with known shape; the clean-review test below validates it.
+    base = JSON.parse(fillStory(demoReviewTemplate(), { base: r.base, head: r.head, manifest: rev.manifest.hash })) as Report;
+  });
+  afterAll(() => r.cleanup());
+
+  const findings = (mut: (x: Report) => void) => {
+    const x = structuredClone(base);
+    mut(x);
+    writeFileSync(join(rev.dir, "review.json"), JSON.stringify(x));
+    const l = loadReport(rev);
+    if (!l.present) throw new Error("review.json was not read");
+    return l.findings;
+  };
+  const codes = (mut: (x: Report) => void) => findings(mut).map((f) => f.code);
+
+  test("the demo review is clean", () => expect(codes(() => {})).toEqual([]));
+
+  test("E_SCHEMA for broken JSON, unknown keys, and a failed check without a note", () => {
+    writeFileSync(join(rev.dir, "review.json"), "{ nope");
+    expect(loadReport(rev)).toMatchObject({ present: true, report: null, findings: [{ code: "E_SCHEMA" }] });
+    expect(codes((x) => { (x as Record<string, unknown>).confidence = 0.9; })).toEqual(["E_SCHEMA"]);
+    expect(codes((x) => { (x.findings[0] as Record<string, unknown>).suggestion = "x"; })).toEqual(["E_SCHEMA"]);
+    const noNote = findings((x) => { delete x.checks[1]!.note; });
+    expect(noNote.map((f) => [f.code, f.pointer])).toEqual([["E_SCHEMA", "/checks/1/note"]]);
+    expect(codes((x) => { delete x.checks[0]!.note; })).toEqual([]);
+  });
+
+  test("E_STALE_DIFF for each field that is not this review directory's", () => {
+    expect(findings((x) => { x.diff = { base: "a".repeat(40), head: "b".repeat(40), manifest: `sha256:${"0".repeat(64)}` }; })
+      .map((f) => [f.code, f.pointer])).toEqual([["E_STALE_DIFF", "/diff/base"], ["E_STALE_DIFF", "/diff/head"], ["E_STALE_DIFF", "/diff/manifest"]]);
+  });
+
+  test("E_FINDING_ANCHOR names what is wrong with the anchor", () => {
+    const anchors: [(x: Report) => void, string, string][] = [
+      [(x) => { x.findings[0]!.file = "src/auth/nope.ts"; }, "/findings/0/file", "not a changed file"],
+      [(x) => { x.findings[0]!.lines = "50-61"; }, "/findings/0/lines", "at most 10 lines"],
+      [(x) => { x.findings[0]!.lines = "61-58"; }, "/findings/0/lines", "at most 10 lines"],
+      [(x) => { x.findings[0]!.lines = "9990-9991"; }, "/findings/0/lines", "is outside"],
+      [(x) => { x.findings[1]!.lines = "10-12"; }, "/findings/1/lines", "include no added line"],
+      [(x) => { x.findings[0]!.side = "old"; }, "/findings/0/lines", "does not exist at base"],
+      [(x) => { x.findings[2]!.lines = "1-2"; }, "/findings/2/lines", "has no line hunks"],
+    ];
+    for (const [mut, pointer, text] of anchors) {
+      const out = findings(mut);
+      expect(out.map((f) => [f.code, f.pointer])).toEqual([["E_FINDING_ANCHOR", pointer]]);
+      expect(out[0]!.message).toContain(text);
+    }
+  });
+
+  test("a deleted line is a valid anchor with side old", () => {
+    expect(codes((x) => { x.findings[1]!.side = "old"; })).toEqual([]);
+  });
+
+  test("E_VERDICT for correct with a P0 or P1 finding", () => {
+    expect(findings((x) => { x.verdict = "correct"; }).map((f) => [f.code, f.pointer])).toEqual([["E_VERDICT", "/verdict"]]);
+    expect(codes((x) => { x.verdict = "correct"; x.findings[0]!.priority = 2; })).toEqual([]);
+  });
+
+  test("the example in REVIEW.md is a valid review", () => {
+    const md = readFileSync(join(import.meta.dir, "../src/cli/review.md"), "utf8");
+    const example = JSON.parse(/```json\n([\s\S]*?)```/.exec(md)![1]!) as Report;
+    expect(ReportSchema.safeParse({ ...example, diff: base.diff }).success).toBe(true);
   });
 });

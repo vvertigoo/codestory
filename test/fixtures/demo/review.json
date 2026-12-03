@@ -1,0 +1,33 @@
+{
+  "schema": "codestory-review/1",
+  "diff": { "base": "{{base}}", "head": "{{head}}", "manifest": "{{manifest}}" },
+  "generator": { "tool": "fixture", "model": "none" },
+  "verdict": "incorrect",
+  "summary": "The limiter blocks a client whose oldest failure is exactly one window old, so a lockout lasts one request longer than configured. The rename and the TTL change are clean.",
+  "checks": [
+    { "command": "bun run check", "at": "head", "result": "pass" },
+    { "command": "bun test test/auth", "at": "head", "result": "fail", "note": "rate-limiter.test.ts: my added boundary case fails, the 6 existing cases pass" },
+    { "command": "bun test test/auth", "at": "base", "result": "pass" },
+    { "command": "bun test test/e2e", "at": "head", "result": "not-run", "note": "needs a running Redis" }
+  ],
+  "findings": [
+    {
+      "title": "Exclude the window boundary when deciding to block",
+      "body": "`blocked` uses `now - oldest <= this.windowMillis`, so a failure that is exactly `windowMillis` old still counts. A client at the limit stays locked for one more request than `LOGIN_WINDOW_SEC` says. Shown by a throwaway case in `rate-limiter.test.ts` run with `bun test test/auth`: at `now = oldest + windowMillis` the limiter returned `blocked: true`.",
+      "priority": 1, "basis": "reproduced",
+      "file": "src/auth/rate-limiter.ts", "lines": "58-61"
+    },
+    {
+      "title": "Keep the signup warning greppable under its old name",
+      "body": "The dashboard query in `deploy/` filters on the logger name `log`. After the rename this warning is emitted by `logger`, so the signup-failure panel goes empty without an error.",
+      "priority": 3, "basis": "traced",
+      "file": "src/api/users.ts", "lines": "24-24"
+    },
+    {
+      "title": "Regenerate the lockfile from a clean install",
+      "body": "`bun.lock` changes a resolved version that no manifest change in this diff asks for. Installing from this lockfile gives a dependency tree nobody reviewed.",
+      "priority": 2, "basis": "traced",
+      "file": "bun.lock"
+    }
+  ]
+}

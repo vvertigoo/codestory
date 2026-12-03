@@ -9,7 +9,19 @@ export type LineCount = (path: string) => number | null;
 
 export type Validation = { story: Story | null; findings: Finding[] };
 
-const pointer = (path: PropertyKey[]) => path.map((p) => "/" + String(p).replace(/~/g, "~0").replace(/\//g, "~1")).join("");
+export const pointer = (path: PropertyKey[]) => path.map((p) => "/" + String(p).replace(/~/g, "~0").replace(/\//g, "~1")).join("");
+
+/** E_STALE_DIFF for each field of a file's `diff` that differs from the review directory. */
+export function staleDiff(diff: Story["diff"], m: Manifest): Finding[] {
+  const out: Finding[] = [];
+  for (const k of ["base", "head", "manifest"] as const) {
+    const want = k === "manifest" ? m.hash : m[k];
+    if (diff[k] !== want) {
+      out.push({ code: "E_STALE_DIFF", pointer: `/diff/${k}`, message: `diff.${k} is ${diff[k]}, but this review directory has ${want}; copy it from manifest.json` });
+    }
+  }
+  return out;
+}
 
 export const isError = (f: Finding) => f.code.startsWith("E_");
 
@@ -22,14 +34,7 @@ export function validateStory(input: unknown, m: Manifest, lineCount: LineCount)
     };
   }
   const story = parsed.data;
-  const out: Finding[] = [];
-
-  (["base", "head", "manifest"] as const).forEach((k) => {
-    const want = k === "manifest" ? m.hash : m[k];
-    if (story.diff[k] !== want) {
-      out.push({ code: "E_STALE_DIFF", pointer: `/diff/${k}`, message: `diff.${k} is ${story.diff[k]}, but this review directory has ${want}; copy it from manifest.json` });
-    }
-  });
+  const out: Finding[] = staleDiff(story.diff, m);
 
   const seenConcern = new Set<string>();
   story.concerns.forEach((c, i) => {

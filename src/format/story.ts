@@ -59,15 +59,18 @@ const Edge = z.discriminatedUnion("kind", [
   z.strictObject({ ...EdgeBase, kind: z.literal("related"), label: z.string().min(1).max(LIMITS.edgeLabel) }),
 ]);
 
+export const DiffRef = z.strictObject({
+  base: z.string().regex(/^[0-9a-f]{40,64}$/),
+  head: z.string().regex(/^[0-9a-f]{40,64}$/),
+  manifest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+});
+export const Generator = z.strictObject({ tool: z.string().max(80).optional(), model: z.string().max(80).optional() });
+
 export const StorySchema = z.strictObject({
   $schema: z.string().optional(),
   schema: z.literal("codestory/2"),
-  diff: z.strictObject({
-    base: z.string().regex(/^[0-9a-f]{40,64}$/),
-    head: z.string().regex(/^[0-9a-f]{40,64}$/),
-    manifest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
-  }),
-  generator: z.strictObject({ tool: z.string().max(80).optional(), model: z.string().max(80).optional() }).optional(),
+  diff: DiffRef,
+  generator: Generator.optional(),
   overview: z.strictObject({
     title: z.string().min(1).max(LIMITS.title),
     summary: z.string().min(1).max(LIMITS.summary),

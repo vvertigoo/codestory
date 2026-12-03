@@ -1,9 +1,9 @@
 // Port of the prototype's App.jsx: camera, review state, and view building, driven by ViewData.
 
 import React from "react";
-import type { ArrowKind, Block, End, Row, ViewArrow, ViewCard, ViewData, ViewFile, ViewGroup } from "../types.ts";
+import type { ArrowKind, Block, End, Row, ViewArrow, ViewCard, ViewData, ViewFile, ViewGroup, ViewNote } from "../types.ts";
 import { fetchRows, putState } from "./api.ts";
-import View, { type ArrowV, type CardV, type GroupV, type RowV, type ViewProps } from "./View.tsx";
+import View, { type ArrowV, type CardV, type GroupV, type NoteV, type ReviewV, type RowV, type ViewProps } from "./View.tsx";
 import { type Bezier, bezAt, visibleSpots } from "./curve.ts";
 
 const CARD_W = 760;
@@ -20,12 +20,19 @@ const KIND_LABEL: Record<string, string> = { logic: "Logic", interface: "Interfa
 const ARROW_CLS: Record<ArrowKind, string> = { flow: "flow", uses: "uses", tests: "tests", configures: "conf", related: "rel" };
 const ARROW_LABEL: Record<ArrowKind, string> = { flow: "data flow", uses: "uses", tests: "tests", configures: "configures", related: "related" };
 const NOTE_LABEL: Record<string, string> = { binary: "binary", generated: "generated", large: "large", mode: "mode change", renamed: "renamed", submodule: "submodule", whitespace: "whitespace only" };
+const CHECK_LABEL: Record<string, string> = { pass: "Pass", fail: "Fail", "not-run": "Not run" };
+
+const noteView = (n: ViewNote): NoteV => ({
+  id: n.id, cls: `fp${n.priority}`, pri: `P${n.priority}`, basis: n.basis === "reproduced" ? "Reproduced" : "By reading",
+  title: n.title, body: n.body,
+  loc: n.lines ? `${n.path}:${n.lines[0] === n.lines[1] ? n.lines[0] : `${n.lines[0]}-${n.lines[1]}`}${n.side === "old" ? " (old)" : ""}` : n.path,
+});
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 type Rect = { x: number; y: number; w: number; h: number; hy: number };
-type Geo = { cards: Record<string, Rect>; lines: Record<string, { y: number; h: number }>; groups: Record<string, Rect>; bounds: Rect };
+type Geo = { cards: Record<string, Rect>; lines: Record<string, { y: number; h: number }>; notes: Record<string, { y: number; h: number }>; groups: Record<string, Rect>; bounds: Rect };
 type Ext = Record<string, { up: number; down: number }>;
 type State = { cur: number; page: number; rev: Set<string>; unfold: Record<string, boolean>; ext: Ext; geo: Geo | null; zoom: number; focused: boolean; rowsVer: number };
 type Anc = Record<string, { kind: string; hot: boolean }>;
@@ -41,6 +48,8 @@ export default class App extends React.Component<{ data: ViewData }, State> {
   stepOf: Record<string, number> = {};
   /** World y of the step header above a step's first card, by that card's id. */
   heads: Record<string, number> = {};
+  /** Each review note with the card it is drawn on, by note id. */
+  noteById: Record<string, { n: ViewNote; card: string }> = {};
   /** Row cache per path, by unified row index. Rows of one path are identical in every card. */
   rows = new Map<string, (Row | undefined)[]>();
   cam = { x: 0, y: 0, s: 1 };
@@ -67,6 +76,7 @@ export default class App extends React.Component<{ data: ViewData }, State> {
     super(props);
     this.D = props.data;
     this.styles = this.D.palette.map((p) => (p.italic ? { color: p.color, fontStyle: "italic" } : { color: p.color }));
+    for (const c of this.D.cards) for (const n of c.notes) this.noteById[n.id] = { n, card: c.id };
     for (const c of this.D.cards) {
       this.byId[c.id] = c;
       for (const f of c.files) for (const seg of f.segments) this.putRows(f.path, seg.s, seg.rows);
@@ -221,7 +231,7 @@ export default class App extends React.Component<{ data: ViewData }, State> {
       while (e && e !== w) { x += e.offsetLeft; y += e.offsetTop; e = e.offsetParent as HTMLElement | null; }
       return { x, y };
     };
-    const cards: Geo["cards"] = {}, lines: Geo["lines"] = {}, groups: Geo["groups"] = {};
+    const cards: Geo["cards"] = {}, lines: Geo["lines"] = {}, notes: Geo["notes"] = {}, groups: Geo["groups"] = {};
     w.querySelectorAll<HTMLElement>("[data-card]").forEach((el) => {
       const p = pos(el);
       const head = el.querySelector<HTMLElement>(".chead");
@@ -230,13 +240,14 @@ export default class App extends React.Component<{ data: ViewData }, State> {
     });
     w.querySelectorAll<HTMLElement>("[data-group]").forEach((el) => { const p = pos(el); groups[el.getAttribute("data-group")!] = { x: p.x, y: p.y, w: el.offsetWidth, h: el.offsetHeight, hy: 0 }; });
     w.querySelectorAll<HTMLElement>("[data-anc]").forEach((el) => { const k = el.getAttribute("data-anc"); if (!k) return; const p = pos(el); lines[k] = { y: p.y, h: el.offsetHeight }; });
+    w.querySelectorAll<HTMLElement>("[data-note]").forEach((el) => { notes[el.getAttribute("data-note")!] = { y: pos(el).y, h: el.offsetHeight }; });
     const heads: Record<string, number> = {};
     w.querySelectorAll<HTMLElement>("[data-step]").forEach((el) => { heads[el.getAttribute("data-step")!] = pos(el).y; });
     this.heads = heads;
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const r of [...Object.values(cards), ...Object.values(groups)]) { x0 = Math.min(x0, r.x); y0 = Math.min(y0, r.y); x1 = Math.max(x1, r.x + r.w); y1 = Math.max(y1, r.y + r.h); }
     if (!isFinite(x0)) return;
-    const geo: Geo = { cards, lines, groups, bounds: { x: x0 - 80, y: y0 - 240, w: x1 - x0 + 160, h: y1 - y0 + 320, hy: 0 } };
+    const geo: Geo = { cards, lines, notes, groups, bounds: { x: x0 - 80, y: y0 - 240, w: x1 - x0 + 160, h: y1 - y0 + 320, hy: 0 } };
     this.arrowsEl?.querySelectorAll<HTMLElement>(".alabel").forEach((el) => {
       // Far zoom hides labels, so they have no size then; the last one stays.
       if (el.offsetWidth) this.labelSize[el.dataset.al!] = [el.offsetWidth, el.offsetHeight];
@@ -280,6 +291,12 @@ export default class App extends React.Component<{ data: ViewData }, State> {
     this.cam = { x: c.x, y: c.y, s: c.s };
     this.apply(anim);
     if (i !== this.state.cur || c.page !== this.state.page) this.setState({ cur: i, page: c.page });
+  }
+
+  /** Moves to the card of a review note, with the note mid-screen. */
+  goNote(id: string) {
+    const at = this.geo?.notes[id];
+    this.go(this.D.order.indexOf(this.noteById[id]!.card), 0, true, at ? at.y + at.h / 2 : undefined);
   }
 
   step(dir: number) {
@@ -391,6 +408,8 @@ export default class App extends React.Component<{ data: ViewData }, State> {
     const own = new Set(c.markKeys);
     const isCtx = c.kind === "context";
     const rows: RowV[] = [];
+    const notes = c.notes.filter((n) => n.path === f.path);
+    for (const n of notes) if (n.row < 0) rows.push({ note: noteView(n) });
     const hh = (b: Block) => {
       const on = cardDone || this.allIn(b.keys);
       rows.push({ hh: true, label: b.label, adds: b.adds, dels: b.dels, cls: on ? "on" : "", btn: on ? "Block reviewed" : "Mark block", toggle: () => this.toggleBlock(b) });
@@ -422,22 +441,32 @@ export default class App extends React.Component<{ data: ViewData }, State> {
       for (let i = m.s; i <= m.e; i++) {
         if (!isCtx) for (const bi of m.bs) { const b = f.blocks[bi]!; if (i === Math.max(m.s, b.s)) hh(b); }
         const r = cache[i];
-        if (!r) continue;
-        let [sign] = r;
-        const [, o, n, toks, key] = r;
-        // Lines owned by another card: an added line reads as context, a deleted one is left out.
-        const mine = !!key && own.has(key);
-        if (key && !mine) { if (sign === "-") continue; sign = " "; }
-        const hd = mine && (cardDone || st.rev.has(key!));
-        const kNew = n !== null ? `${c.id}|${f.path}|new|${n}` : "";
-        const kOld = o !== null ? `${c.id}|${f.path}|old|${o}` : "";
-        const ak = sign !== "-" && kNew && anc[kNew] ? kNew : sign !== "+" && kOld && anc[kOld] ? kOld : "";
-        const a = ak ? anc[ak] : undefined;
-        let cls = sign === "+" ? "a" : sign === "-" ? "d" : sign === "~" ? "ws" : "";
-        if (hd) cls += " hd";
-        if (a) cls += ` anc ak-${a.kind}${a.hot ? " ahot" : ""}`;
-        const shown = sign === "-" ? "" : n ?? "";
-        rows.push({ ln: true, cls, o: o ?? "", n: shown, sg: sign === "-" ? "−" : sign === " " ? "" : sign, toks, anc: ak });
+        row: if (r) {
+          let [sign] = r;
+          const [, o, n, toks, key] = r;
+          // Lines owned by another card: an added line reads as context, a deleted one is left out.
+          const mine = !!key && own.has(key);
+          if (key && !mine) { if (sign === "-") break row; sign = " "; }
+          const hd = mine && (cardDone || st.rev.has(key!));
+          const kNew = n !== null ? `${c.id}|${f.path}|new|${n}` : "";
+          const kOld = o !== null ? `${c.id}|${f.path}|old|${o}` : "";
+          const ak = sign !== "-" && kNew && anc[kNew] ? kNew : sign !== "+" && kOld && anc[kOld] ? kOld : "";
+          const a = ak ? anc[ak] : undefined;
+          let cls = sign === "+" ? "a" : sign === "-" ? "d" : sign === "~" ? "ws" : "";
+          if (hd) cls += " hd";
+          if (a) cls += ` anc ak-${a.kind}${a.hot ? " ahot" : ""}`;
+          // The lines a finding is about carry its priority colour in the gutter; the worst one wins.
+          let pri = 4;
+          for (const nt of notes) {
+            const num = nt.side === "new" ? (sign === "-" ? null : n) : sign === "+" ? null : o;
+            if (nt.lines && num !== null && num >= nt.lines[0] && num <= nt.lines[1]) pri = Math.min(pri, nt.priority);
+          }
+          if (pri < 4) cls += ` fd fp${pri}`;
+          const shown = sign === "-" ? "" : n ?? "";
+          rows.push({ ln: true, cls, o: o ?? "", n: shown, sg: sign === "-" ? "−" : sign === " " ? "" : sign, toks, anc: ak });
+        }
+        // After its last line, also while that row is not loaded or not drawn on this card.
+        for (const nt of notes) if (nt.row === i) rows.push({ note: noteView(nt) });
       }
     });
     if (merged.length) {
@@ -489,6 +518,9 @@ export default class App extends React.Component<{ data: ViewData }, State> {
       foldBtn: open ? "Fold" : "Show changes",
       fold: () => this.toggleFold(c, open),
       farMeta: isCtx ? "Context" : `${KIND_LABEL[c.kind] ?? c.kind}  +${adds} −${dels}`,
+      notes: open ? [] : c.notes.map(noteView),
+      farFind: c.notes.length ? plural(c.notes.length, "finding") : "",
+      farFindCls: c.notes.length ? `fp${Math.min(...c.notes.map((n) => n.priority))}` : "",
     };
   }
 
@@ -689,6 +721,20 @@ export default class App extends React.Component<{ data: ViewData }, State> {
     const banner = D.banner
       ? { level: D.banner.level, text: D.banner.text, findings: D.banner.findings.slice(0, BANNER_MAX), more: Math.max(0, D.banner.findings.length - BANNER_MAX) }
       : null;
+    const rv = D.review;
+    const review: ReviewV = rv.state === "none"
+      ? rv
+      : rv.state === "invalid"
+        ? { state: "invalid", errors: rv.errors.slice(0, BANNER_MAX), more: Math.max(0, rv.errors.length - BANNER_MAX) }
+        : {
+          state: "ok", verdict: rv.verdict === "correct" ? "Correct" : "Incorrect", verdictCls: rv.verdict, summary: rv.summary,
+          checks: rv.checks.map((c) => ({ cls: c.result, result: CHECK_LABEL[c.result]!, command: c.command, at: c.at, note: c.note ?? "" })),
+          findings: rv.notes.map((id) => {
+            const v = noteView(this.noteById[id]!.n);
+            return { id, cls: v.cls, pri: v.pri, title: v.title, loc: v.loc, go: () => this.goNote(id) };
+          }),
+        };
+    const farReview = rv.state === "ok" ? `Review: ${rv.verdict}  ·  ${plural(rv.notes.length, "finding")}` : "";
 
     return {
       setRoot: this.setRoot, setWorld: this.setWorld, setArrows: this.setArrows, onKey: this.onKey, onFocus: this.onFocus, onBlur: this.onBlur,
@@ -697,7 +743,7 @@ export default class App extends React.Component<{ data: ViewData }, State> {
       prTitle: D.pr.title, prSummary: D.pr.summary, know: D.pr.context,
       prMeta: `${plural(D.pr.files, "file")}  ·  +${D.pr.adds} −${D.pr.dels}${D.pr.ws ? `  ·  ~${D.pr.ws} whitespace-only` : ""}`,
       banner,
-      ovFarLine: far, ovHeading: heading,
+      ovFarLine: [far, farReview].filter(Boolean).join("  ·  "), ovHeading: heading, review,
       ovGroups, rows,
       arrows: this.arrowViews(curId),
       pctW: pct + "%",

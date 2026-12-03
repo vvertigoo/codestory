@@ -2,14 +2,15 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { prepare } from "../src/cli/prepare.ts";
-import { loadReview, loadStory, type Review } from "../src/format/review.ts";
+import { validate } from "../src/cli/validate.ts";
+import { loadReport, loadReview, loadStory, type ReportLoad, type Review } from "../src/format/review.ts";
 import type { Story } from "../src/format/story.ts";
 import { packRows } from "../src/viewer/server/layout.ts";
 import { startServer } from "../src/viewer/server/server.ts";
 import { Source } from "../src/viewer/server/source.ts";
 import { buildView, fileRowsFor } from "../src/viewer/server/view.ts";
 import type { ViewData } from "../src/viewer/types.ts";
-import { demoRepo, demoStoryTemplate, edgeRepo, fillStory, git, type TempRepo } from "./helpers/repo.ts";
+import { demoRepo, demoReviewTemplate, demoStoryTemplate, edgeRepo, fillStory, git, type TempRepo } from "./helpers/repo.ts";
 
 describe("layout", () => {
   test("packs groups into rows of at most 4 columns; a wider group gets a row of its own", () => {
@@ -22,6 +23,7 @@ describe("view", () => {
   let r: TempRepo & { base: string; head: string };
   let rev: Review;
   let story: Story;
+  let report: ReportLoad;
   beforeAll(() => {
     r = demoRepo();
     rev = loadReview(prepare(r.dir, r.base, r.head));
@@ -29,14 +31,16 @@ describe("view", () => {
     const s = loadStory(rev);
     if (!s.present || !s.story) throw new Error("demo story did not load");
     story = s.story;
+    writeFileSync(join(rev.dir, "review.json"), fillStory(demoReviewTemplate(), { base: r.base, head: r.head, manifest: rev.manifest.hash }));
+    report = loadReport(rev);
   });
   afterAll(() => r.cleanup());
 
-  async function view(st: Story | null, findings: { code: string; pointer: string; message: string }[] = []) {
+  async function view(st: Story | null, findings: { code: string; pointer: string; message: string }[] = [], rep: ReportLoad = { present: false }) {
     const src = new Source(rev.repo, rev.manifest);
     await src.loadAll();
     if (st) await src.loadHead(st.nodes.flatMap((n) => (n.refs ?? []).map((x) => x.file)));
-    return { v: buildView({ manifest: rev.manifest, story: st, findings, reviewed: [], src }), src };
+    return { v: buildView({ manifest: rev.manifest, story: st, findings, report: rep, reviewed: [], src }), src };
   }
 
   /** Every changed line is inside a block of a card that can mark its key (or in a folded lazy file). */
@@ -98,6 +102,54 @@ describe("view", () => {
     expect(v.cards.some((c) => c.id === "u:bun.lock")).toBe(true);
     assertReachable(v, { manifest: rev.manifest, story: st, findings: [], src });
   });
+
+  /** Card id by note id; throws when a note is on more than one card. */
+  function noteCards(v: ViewData) {
+    const out: Record<string, string> = {};
+    for (const c of v.cards) for (const n of c.notes) {
+      if (out[n.id]) throw new Error(`${n.id} is on ${out[n.id]} and ${c.id}`);
+      out[n.id] = c.id;
+    }
+    return out;
+  }
+
+  test("review notes: each on the one card that shows its lines, after the last of them", async () => {
+    const { v, src } = await view(story, [], report);
+    expect(noteCards(v)).toEqual({ n0: "limiter", n1: "rename", n2: "x:0" });
+    const card = (id: string) => v.cards.find((c) => c.id === id)!;
+    const n0 = card("limiter").notes[0]!;
+    expect(n0).toMatchObject({ priority: 1, basis: "reproduced", path: "src/auth/rate-limiter.ts", lines: [58, 61], side: "new" });
+    expect(fileRowsFor({ manifest: rev.manifest, story, findings: [], src }, n0.path, n0.row, n0.row)![0]![2]).toBe(61);
+    // A mechanical card opens for its finding; a lazy file stays folded and the note has no row.
+    expect(card("rename").folded).toBe(false);
+    expect(card("x:0")).toMatchObject({ folded: true, notes: [{ row: -1 }] });
+    expect(v.review).toMatchObject({ state: "ok", verdict: "incorrect", notes: ["n0", "n2", "n1"] });
+    expect(v.review.state === "ok" && v.review.checks.map((c) => c.result)).toEqual(["pass", "fail", "pass", "not-run"]);
+    expect(v.order).toEqual(["overview", "login", "session", "limiter", "tests", "config", "rename", "ttl", "x:0"]);
+  });
+
+  test("review notes in plain mode and on a card outside the story", async () => {
+    // Plain cards hold one file each.
+    const files = (v: ViewData) => Object.fromEntries(Object.entries(noteCards(v)).map(([n, id]) => [n, v.cards.find((c) => c.id === id)!.files.map((f) => f.path)]));
+    const plain = { n0: ["src/auth/rate-limiter.ts"], n1: ["src/api/users.ts"], n2: ["bun.lock"] };
+    expect(files((await view(null, [], report)).v)).toEqual(plain);
+    expect(files((await view(story, [{ code: "E_HUNK_UNKNOWN", pointer: "/nodes/1/hunks/0", message: "x" }], report)).v)).toEqual(plain);
+    const st = structuredClone(story);
+    st.nodes.find((n) => n.id === "limiter")!.hunks = [];
+    const { v } = await view(st, [{ code: "E_NOT_PLACED", pointer: "/nodes", message: "x" }], report);
+    expect(noteCards(v)).toMatchObject({ n0: "u:src/auth/rate-limiter.ts", n1: "rename" });
+  });
+
+  test("no review and an invalid review draw no note and change nothing else", async () => {
+    const none = (await view(story)).v;
+    expect(none.review).toEqual({ state: "none" });
+    expect(none.cards.every((c) => c.notes.length === 0)).toBe(true);
+    if (!report.present) throw new Error("demo review did not load");
+    const bad: ReportLoad = { ...report, findings: [{ code: "E_VERDICT", pointer: "/verdict", message: "x" }] };
+    const invalid = (await view(story, [], bad)).v;
+    expect(invalid.review).toEqual({ state: "invalid", errors: ["E_VERDICT /verdict: x"] });
+    expect({ ...invalid, review: null }).toEqual({ ...none, review: null });
+  });
 });
 
 describe("whitespace-only changes", () => {
@@ -108,7 +160,7 @@ describe("whitespace-only changes", () => {
       expect(readFileSync(join(rev.dir, "diff.txt"), "utf8")).toContain("ctx     2     2 |     int b;");
       const src = new Source(rev.repo, rev.manifest);
       await src.loadAll();
-      const input = { manifest: rev.manifest, story: null, findings: [], reviewed: [], src };
+      const input = { manifest: rev.manifest, story: null, findings: [], report: { present: false as const }, reviewed: [], src };
       const v = buildView(input);
       const fileOf = (p: string) => v.cards.flatMap((c) => c.files).find((f) => f.path === p)!;
       expect(fileOf("ws-only.c")).toMatchObject({ note: "whitespace", ws: 2, adds: 0, dels: 0 });
@@ -158,6 +210,20 @@ describe("server", () => {
       expect(rows).toHaveLength(5);
     } finally { s.stop(); }
   });
+
+  test("the view carries review.json once it is written", async () => {
+    const s = await startServer(dir, 0);
+    const file = join(dir, "review.json");
+    try {
+      const state = async () => ((await (await fetch(`${s.url}api/view`)).json()) as ViewData).review.state;
+      expect(await state()).toBe("none");
+      const m = loadReview(dir).manifest;
+      writeFileSync(file, fillStory(demoReviewTemplate(), { base: r.base, head: r.head, manifest: m.hash }));
+      expect(await state()).toBe("ok");
+      writeFileSync(file, "{}");
+      expect(await state()).toBe("invalid");
+    } finally { s.stop(); rmSync(file, { force: true }); }
+  });
 });
 
 describe("prepare", () => {
@@ -175,5 +241,48 @@ describe("prepare", () => {
       expect(exclude.split("\n").filter((l) => l === ".codestory/")).toHaveLength(1);
       expect(git(r.dir, ["status", "--porcelain"])).toBe("");
     } finally { r.cleanup(); }
+  });
+
+  test("writes the review prompt and schema, with or without the run section", () => {
+    const r = demoRepo();
+    try {
+      const dir = prepare(r.dir, r.base, r.head);
+      const read = (name: string) => readFileSync(join(dir, name), "utf8");
+      const first = Object.fromEntries(["REVIEW.md", "review.schema.json", "PROMPT.md", "story.schema.json", "manifest.json", "diff.txt"].map((n) => [n, read(n)]));
+      expect(first["REVIEW.md"]).toContain(`git worktree add --detach `);
+      expect(first["REVIEW.md"]).toContain(`codestory validate ${dir} --review`);
+      expect(first["REVIEW.md"]).not.toMatch(/\{\{|<!--/);
+      expect(JSON.parse(first["review.schema.json"]!).title).toBe("codestory review (review.json)");
+      prepare(r.dir, r.base, r.head);
+      for (const [name, text] of Object.entries(first)) expect(read(name)).toBe(text);
+      prepare(r.dir, r.base, r.head, { run: false });
+      const noRun = read("REVIEW.md");
+      expect(noRun).toContain("by reading only");
+      expect(noRun).not.toMatch(/worktree|\{\{|<!--/);
+      for (const name of ["PROMPT.md", "story.schema.json", "manifest.json", "diff.txt", "review.schema.json"]) expect(read(name)).toBe(first[name]!);
+    } finally { r.cleanup(); }
+  });
+
+  test("validate reads story.json or, with --review, review.json; neither affects the other", () => {
+    const r = demoRepo();
+    const log = console.log;
+    try {
+      const dir = prepare(r.dir, r.base, r.head);
+      const vars = { base: r.base, head: r.head, manifest: loadReview(dir).manifest.hash };
+      const run = (json: boolean, review: boolean) => {
+        const out: string[] = [];
+        console.log = (...a: unknown[]) => { out.push(a.join(" ")); };
+        try { return { code: validate(dir, json, review), out: out.join("\n") }; } finally { console.log = log; }
+      };
+      writeFileSync(join(dir, "story.json"), fillStory(demoStoryTemplate(), vars));
+      const before = [run(false, false), run(true, false)];
+      expect(before[0]).toEqual({ code: 0, out: "story.json is valid." });
+      expect(run(false, true)).toMatchObject({ code: 1, out: expect.stringContaining("REVIEW.md") });
+      writeFileSync(join(dir, "review.json"), fillStory(demoReviewTemplate(), vars).replace('"incorrect"', '"correct"'));
+      expect([run(false, false), run(true, false)]).toEqual(before);
+      expect(run(false, true)).toMatchObject({ code: 1, out: expect.stringContaining("E_VERDICT /verdict") });
+      writeFileSync(join(dir, "review.json"), fillStory(demoReviewTemplate(), vars));
+      expect(run(false, true)).toEqual({ code: 0, out: "review.json is valid." });
+    } finally { console.log = log; r.cleanup(); }
   });
 });

@@ -2,8 +2,10 @@
 
 import { type Manifest, type ManifestFile, hunkSpan } from "../../format/manifest.ts";
 import { type Coverage, type Finding, coverage, indexHunks, placementKey } from "../../format/refs.ts";
+import type { Report } from "../../format/report.ts";
+import type { ReportLoad } from "../../format/review.ts";
 import type { Story } from "../../format/story.ts";
-import type { Block, CardKind, FileNote, Row, ViewArrow, ViewCard, ViewCol, ViewData, ViewFile, ViewGroup } from "../types.ts";
+import type { Block, CardKind, FileNote, Row, ViewArrow, ViewCard, ViewCol, ViewData, ViewFile, ViewGroup, ViewNote, ViewReview } from "../types.ts";
 import { packRows } from "./layout.ts";
 import type { FileData, Source } from "./source.ts";
 
@@ -129,6 +131,7 @@ export type BuildInput = {
   manifest: Manifest;
   story: Story | null;
   findings: Finding[];
+  report: ReportLoad;
   reviewed: string[];
   src: Source;
 };
@@ -172,21 +175,71 @@ const chunk = (ids: string[]) => {
   return cols;
 };
 
-export function buildView({ manifest: m, story, findings, reviewed, src }: BuildInput): ViewData {
+const fmt = (f: Finding) => `${f.code} ${f.pointer || "/"}: ${f.message}`;
+
+/**
+ * Puts each finding of a valid report on the one card that shows its lines (or, without lines, the first card
+ * showing its file) and returns the note ids by priority, then tour position.
+ */
+function placeNotes(report: Report, m: Manifest, src: Source, cards: ViewCard[], order: string[], keyOf: KeyOf): string[] {
+  const byId = new Map(cards.map((c) => [c.id, c]));
+  const pos = new Map(order.map((id, i) => [id, i]));
+  const placed: { note: ViewNote; at: number }[] = [];
+  report.findings.forEach((fd, i) => {
+    const f = m.files.find((x) => x.path === fd.file);
+    if (!f) return;
+    const side = fd.side ?? "new";
+    let card: ViewCard | undefined, row = -1, lines: [number, number] | undefined;
+    if (fd.lines) {
+      lines = fd.lines.split("-").map(Number) as [number, number];
+      const [a, b] = lines;
+      const d = src.file(fd.file);
+      const rows = d?.rows ?? [];
+      const within = (j: number) => { const n = rows[j]![side]; return n != null && n >= a && n <= b; };
+      const first = rows.findIndex((r, j) => r.sign === (side === "new" ? "+" : "-") && within(j));
+      if (d && first >= 0) {
+        const key = keyOf(f, d, first);
+        card = key === undefined ? undefined : cards.find((c) => c.markKeys.includes(key));
+        if (card) {
+          const block = card.files.find((v) => v.path === fd.file)?.blocks.find((bl) => bl.s <= first && first <= bl.e);
+          row = first;
+          for (let j = first + 1; j <= (block?.e ?? first); j++) if (within(j)) row = j;
+        }
+      }
+    }
+    card ??= order.map((id) => byId.get(id)).find((c) => c && c.kind !== "context" && c.files.some((v) => v.path === fd.file));
+    if (!card) return;
+    const note: ViewNote = {
+      id: `n${i}`, priority: fd.priority as ViewNote["priority"], basis: fd.basis, title: fd.title, body: fd.body,
+      path: fd.file, ...(lines ? { lines } : {}), side, row,
+    };
+    card.notes.push(note);
+    placed.push({ note, at: pos.get(card.id) ?? 0 });
+  });
+  for (const c of cards) {
+    // A card with a finding opens, unless its code is not loaded yet (the notes then show above its fold bar).
+    if (c.notes.length && c.folded && c.files.every((v) => v.segments.length > 0 || v.blocks.every((bl) => bl.s < 0))) c.folded = false;
+  }
+  return placed
+    .sort((x, y) => x.note.priority - y.note.priority || x.at - y.at || x.note.row - y.note.row)
+    .map((p) => p.note.id);
+}
+
+export function buildView({ manifest: m, story, findings, report, reviewed, src }: BuildInput): ViewData {
   const errors = findings.filter((f) => f.code.startsWith("E_"));
   const storyMode = !!story && errors.every((f) => f.code === "E_NOT_PLACED");
-  const fmt = (f: Finding) => `${f.code} ${f.pointer || "/"}: ${f.message}`;
 
   const cards: ViewCard[] = [];
   const groups: ViewGroup[] = [];
   const arrows: ViewArrow[] = [];
   const order: string[] = ["overview"];
   let banner: ViewData["banner"];
+  let cardKeyOf: KeyOf = plainKeyOf;
 
   const uncoveredCard = (id: string, f: ManifestFile, keys: Set<string>, keyOf: KeyOf, why: string): ViewCard => {
     const vf = changedFileView(f, src.file(f.path), keys, keyOf);
     return {
-      id, group: UNACCOUNTED, kind: "uncovered", title: f.path, why, attention: [],
+      id, group: UNACCOUNTED, kind: "uncovered", title: f.path, why, attention: [], notes: [],
       folded: allLazy([f]), markKeys: vf.blocks.flatMap((b) => b.keys), files: [vf],
     };
   };
@@ -212,6 +265,7 @@ export function buildView({ manifest: m, story, findings, reviewed, src }: Build
     const s = story!;
     const cov = coverage(s, m, indexHunks(m));
     const keyOf = storyKeyOf(cov);
+    cardKeyOf = keyOf;
     if (findings.length) {
       banner = {
         level: "warn",
@@ -254,12 +308,12 @@ export function buildView({ manifest: m, story, findings, reviewed, src }: Build
             vf.blocks.push(block);
             vf.segments = segmentsFor(mf, d, vf.blocks, keyOf);
           }
-          cards.push({ id: n.id, group: c.id, kind: "context", title: n.title, why: n.why, attention: n.attention ?? [], folded: false, markKeys: [`ctx:${n.id}`], files });
+          cards.push({ id: n.id, group: c.id, kind: "context", title: n.title, why: n.why, attention: n.attention ?? [], folded: false, markKeys: [`ctx:${n.id}`], files, notes: [] });
         } else {
           const { keys, files, views } = filesOf(byOwner.get(`n:${n.id}`) ?? []);
           cards.push({
             id: n.id, group: c.id, kind: n.kind, title: n.title, why: n.why, attention: n.attention ?? [],
-            folded: n.kind === "mechanical" || allLazy(files), markKeys: [...keys], files: views,
+            folded: n.kind === "mechanical" || allLazy(files), markKeys: [...keys], files: views, notes: [],
           });
         }
         order.push(id);
@@ -284,7 +338,7 @@ export function buildView({ manifest: m, story, findings, reviewed, src }: Build
       const title = files.map((f) => f.path).join(", ");
       cards.push({
         id, group: UNACCOUNTED, kind: "uncovered", title: title.length > 80 ? title.slice(0, 79) + "…" : title,
-        why: u.reason, attention: [], folded: allLazy(files), markKeys: [...keys], files: views,
+        why: u.reason, attention: [], folded: allLazy(files), markKeys: [...keys], files: views, notes: [],
       });
       unIds.push(id);
     });
@@ -304,6 +358,15 @@ export function buildView({ manifest: m, story, findings, reviewed, src }: Build
     }
   }
 
+  const review: ViewReview = !report.present
+    ? { state: "none" }
+    : !report.report || report.findings.length
+      ? { state: "invalid", errors: report.findings.map(fmt) }
+      : {
+        state: "ok", verdict: report.report.verdict, summary: report.report.summary, checks: report.report.checks,
+        notes: placeNotes(report.report, m, src, cards, order, cardKeyOf),
+      };
+
   const adds = m.files.reduce((s, f) => s + fileAdds(f), 0), dels = m.files.reduce((s, f) => s + fileDels(f), 0);
   const ov = storyMode ? story!.overview : null;
   return {
@@ -322,11 +385,12 @@ export function buildView({ manifest: m, story, findings, reviewed, src }: Build
     cards,
     arrows,
     reviewed,
+    review,
   };
 }
 
 /** Rows of a file for `/api/rows`, keyed the same way as in buildView. */
-export function fileRowsFor(input: Omit<BuildInput, "reviewed">, path: string, from: number, to: number): Row[] | null {
+export function fileRowsFor(input: Omit<BuildInput, "reviewed" | "report">, path: string, from: number, to: number): Row[] | null {
   const { manifest: m, story, findings, src } = input;
   const f = m.files.find((x) => x.path === path);
   const d = f ? src.file(path) : src.head(path);
