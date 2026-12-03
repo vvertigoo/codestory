@@ -1,6 +1,9 @@
 {
   "name": "codestory",
   "version": "0.1.0",
+  "description": "Review a pull request as a story: an agent groups the diff into concerns and you read it on one canvas.",
+  "license": "GPL-3.0-or-later",
+  "author": "Vadym Prosianiuk",
   "private": true,
   "type": "module",
   "bin": {

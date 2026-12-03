@@ -68,3 +68,13 @@ ln -s "$PWD/skills/codestory" ~/.claude/skills/codestory
 bun run check   # tsc
 bun test
 ```
+
+## License
+
+Copyright (C) 2026 Vadym Prosianiuk
+
+codestory is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
+
+codestory is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE) for the full text.
+
+The dependencies installed by `bun install` keep their own licenses (MIT, ISC, Apache-2.0, and SIL OFL 1.1 for the Inter and JetBrains Mono fonts).
