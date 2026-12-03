@@ -7,9 +7,10 @@ import { loadReport, loadReview, loadStory, type ReportLoad, type Review } from 
 import type { Story } from "../src/format/story.ts";
 import { packRows } from "../src/viewer/server/layout.ts";
 import { startServer } from "../src/viewer/server/server.ts";
+import { changedSpans } from "../src/viewer/server/intraline.ts";
 import { Source } from "../src/viewer/server/source.ts";
-import { buildView, fileRowsFor } from "../src/viewer/server/view.ts";
-import type { ViewData } from "../src/viewer/types.ts";
+import { buildSnapshot, buildView, fileRowsFor, joinChecks } from "../src/viewer/server/view.ts";
+import type { Row, ViewData } from "../src/viewer/types.ts";
 import { demoRepo, demoReviewTemplate, demoStoryTemplate, edgeRepo, fillStory, git, type TempRepo } from "./helpers/repo.ts";
 
 describe("layout", () => {
@@ -120,12 +121,75 @@ describe("view", () => {
     const n0 = card("limiter").notes[0]!;
     expect(n0).toMatchObject({ priority: 1, basis: "reproduced", path: "src/auth/rate-limiter.ts", lines: [58, 61], side: "new" });
     expect(fileRowsFor({ manifest: rev.manifest, story, findings: [], src }, n0.path, n0.row, n0.row)![0]![2]).toBe(61);
-    // A mechanical card opens for its finding; a lazy file stays folded and the note has no row.
-    expect(card("rename").folded).toBe(false);
+    // A mechanical card stays folded with its finding inside a loaded block, which the viewer shows on its own;
+    // a lazy file has no rows and the note has no row.
+    const rename = card("rename"), n1 = rename.notes[0]!;
+    const users = rename.files.find((f) => f.path === n1.path)!;
+    expect(rename.folded).toBe(true);
+    expect(users.blocks.some((b) => b.s <= n1.row && n1.row <= b.e)).toBe(true);
+    expect(users.segments.some((s) => s.s <= n1.row && n1.row < s.s + s.rows.length)).toBe(true);
     expect(card("x:0")).toMatchObject({ folded: true, notes: [{ row: -1 }] });
     expect(v.review).toMatchObject({ state: "ok", verdict: "incorrect", notes: ["n0", "n2", "n1"] });
-    expect(v.review.state === "ok" && v.review.checks.map((c) => c.result)).toEqual(["pass", "fail", "pass", "not-run"]);
+    expect(v.review).toMatchObject({
+      checks: [
+        { kind: "introduced", command: "bun test test/auth", notes: ["rate-limiter.test.ts: my added boundary case fails, the 6 existing cases pass"] },
+        { kind: "unverified", command: "bun test test/e2e", notes: ["needs a running Redis"] },
+      ],
+      passed: ["bun run check"],
+    });
     expect(v.order).toEqual(["overview", "login", "session", "limiter", "tests", "config", "rename", "ttl", "x:0"]);
+  });
+
+  test("checks: one fact per command, or its runs as written when it ran more than once on a side", () => {
+    const run = (command: string, at: "head" | "base", result: "pass" | "fail" | "not-run", note?: string) => ({ command, at, result, ...(note ? { note } : {}) });
+    expect(joinChecks([])).toEqual({ checks: [], passed: [] });
+    expect(joinChecks([
+      run("lint", "head", "pass", "2 warnings"), run("unit", "head", "fail", "x"), run("unit", "base", "fail", "y"),
+      run("e2e", "head", "fail", "z"), run("twice", "head", "pass"), run("twice", "head", "fail", "flaky"), run("twice", "base", "pass"),
+      run("base-only", "base", "pass"), run("fmt", "head", "pass"),
+    ])).toEqual({
+      checks: [
+        { kind: "fails-head", command: "e2e", notes: ["z"] },
+        { kind: "already", command: "unit", notes: ["x", "y"] },
+        { kind: "fail", command: "twice", at: "head", notes: ["flaky"] },
+        { kind: "pass", command: "lint", notes: ["2 warnings"] },
+        { kind: "pass", command: "twice", at: "head", notes: [] },
+        { kind: "pass", command: "twice", at: "base", notes: [] },
+        { kind: "pass", command: "base-only", at: "base", notes: [] },
+      ],
+      passed: ["fmt"],
+    });
+  });
+
+  test("changed spans: the differing stretch of a replaced pair, cut at word boundaries", () => {
+    const marked = (a: string, b: string) => {
+      const sp = changedSpans(a, b);
+      return sp && [sp[0] && a.slice(...sp[0]), sp[1] && b.slice(...sp[1])];
+    };
+    expect(marked("export function makeLoginHandler({ users }: LoginDeps) {", "export function makeLoginHandler({ users, limiter }: LoginDeps) {")).toEqual([null, ", limiter"]);
+    expect(marked("    log.warn('user not found', { id });", "\tlogger.warn('user not found', { id });")).toEqual(["log", "logger"]);
+    expect(marked("  return a + 1;", "  return a + 2;")).toEqual(["1", "2"]);
+    expect(marked("    // TODO(security): rate-limit failed attempts", "    const limitKey = `${clientAddress(req)}|${email}`;")).toBeNull();
+    expect(marked("  x = 1;", "      x = 1;")).toBeNull();
+    expect(marked("", "x")).toBeNull();
+  });
+
+  test("rows carry the changed span and the add-hunk flag, in the viewer and in the export alike", async () => {
+    const { src } = await view(story, [], report);
+    const input = { manifest: rev.manifest, story, findings: [], src };
+    const em = (row: Row) => row[3].filter((t) => t[2]).map((t) => t[1]).join("");
+    const text = (row: Row) => row[3].map((t) => t[1]).join("");
+    const login = fileRowsFor(input, "src/auth/login.ts", 0, 9999)!;
+    const pair = login.filter((x) => x[0] !== " " && text(x).includes("makeLoginHandler"));
+    expect(pair.map((x) => [x[0], em(x), x[5]])).toEqual([["-", "", undefined], ["+", ", limiter", undefined]]);
+    expect(text(pair[1]!)).toBe("export function makeLoginHandler({ users, limiter }: LoginDeps) {");
+    // Unrelated lines paired by position get no span.
+    expect(em(login.find((x) => text(x).includes("const limitKey"))!)).toBe("");
+    // Pure additions inside a changed file, and every line of a new file.
+    expect(login.find((x) => text(x).includes("await limiter.reset"))![5]).toBe(1);
+    const limiter = fileRowsFor(input, "src/auth/rate-limiter.ts", 0, 9999)!;
+    expect(limiter.length > 0 && limiter.every((x) => x[0] === "+" && x[5] === 1)).toBe(true);
+    expect(buildSnapshot({ ...input, report }).rows["src/auth/login.ts"]).toEqual(login);
   });
 
   test("review notes in plain mode and on a card outside the story", async () => {

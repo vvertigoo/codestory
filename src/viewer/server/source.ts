@@ -5,6 +5,7 @@ import { type Hunk, type Manifest, type ManifestFile, fileLineHunks } from "../.
 import { type LineSpan, type URow, unifiedRows } from "../../format/rows.ts";
 import type { Tok } from "../types.ts";
 import { Highlight } from "./highlight.ts";
+import { type Span, changedSpans } from "./intraline.ts";
 
 export type FileData = {
   rows: URow[];
@@ -15,6 +16,8 @@ export type FileData = {
   newToks: Tok[][];
   /** Indices of context rows whose text differs between base and head: whitespace-only changes. */
   ws: Set<number>;
+  /** Row index → the range of its line that differs from the paired line of the same replaced hunk. */
+  em: Map<number, Span>;
 };
 
 /** Files with no line rows to show: binary content or submodule pointers. */
@@ -37,7 +40,23 @@ export class Source {
       this.hl.tokens(oldKey, path, oldLines),
       this.hl.tokens(newKey, path, newLines),
     ]);
-    return { rows, spans, spanHunk, ws, oldToks, newToks };
+    // Within a hunk the deleted rows come first: deleted row k pairs with added row k.
+    const em = new Map<number, Span>();
+    for (let i = 0; i < rows.length;) {
+      const h = rows[i]!.hunk;
+      if (rows[i]!.sign !== "-") { i++; continue; }
+      let a = i;
+      while (a < rows.length && rows[a]!.sign === "-" && rows[a]!.hunk === h) a++;
+      let e = a;
+      while (e < rows.length && rows[e]!.sign === "+" && rows[e]!.hunk === h) e++;
+      for (let k = Math.min(a - i, e - a) - 1; k >= 0; k--) {
+        const sp = changedSpans(oldLines[rows[i + k]!.old! - 1]!, newLines[rows[a + k]!.new! - 1]!);
+        if (sp?.[0]) em.set(i + k, sp[0]);
+        if (sp?.[1]) em.set(a + k, sp[1]);
+      }
+      i = e;
+    }
+    return { rows, spans, spanHunk, ws, em, oldToks, newToks };
   }
 
   /** Loads every changed text file (once). */

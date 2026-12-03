@@ -5,7 +5,8 @@ import { type Coverage, type Finding, coverage, indexHunks, placementKey } from 
 import type { Report } from "../../format/report.ts";
 import type { ReportLoad } from "../../format/review.ts";
 import type { Story } from "../../format/story.ts";
-import type { Block, CardKind, FileNote, Row, Snapshot, ViewArrow, ViewCard, ViewCol, ViewData, ViewFile, ViewGroup, ViewNote, ViewReview } from "../types.ts";
+import type { Block, CardKind, FileNote, Row, Snapshot, Tok, ViewArrow, ViewCard, ViewCheck, ViewCol, ViewData, ViewFile, ViewGroup, ViewNote, ViewReview } from "../types.ts";
+import type { Span } from "./intraline.ts";
 import { packRows } from "./layout.ts";
 import type { FileData, Source } from "./source.ts";
 
@@ -18,12 +19,58 @@ const UNACCOUNTED = "unaccounted";
 /** Owner key of a changed row, or undefined for context rows. */
 type KeyOf = (f: ManifestFile, d: FileData, i: number) => string | undefined;
 
+/** Splits tokens at the range and marks the ones inside it; the highlighter's cached arrays are left as they are. */
+function emphasize(toks: Tok[], [s, e]: Span): Tok[] {
+  const out: Tok[] = [];
+  let at = 0;
+  for (const t of toks) {
+    const end = at + t[1].length;
+    if (end <= s || at >= e) out.push(t);
+    else {
+      const a = Math.max(s, at) - at, b = Math.min(e, end) - at;
+      if (a > 0) out.push([t[0], t[1].slice(0, a)]);
+      out.push([t[0], t[1].slice(a, b), 1]);
+      if (b < t[1].length) out.push([t[0], t[1].slice(b)]);
+    }
+    at = end;
+  }
+  return out;
+}
+
 export function toRow(d: FileData, i: number, key: string | undefined): Row {
   const r = d.rows[i]!;
   // Context shows head's text: with whitespace ignored, the two sides of a context row can differ.
-  const toks = r.sign === "-" ? d.oldToks[r.old! - 1]! : d.newToks[r.new! - 1]!;
+  const line = r.sign === "-" ? d.oldToks[r.old! - 1]! : d.newToks[r.new! - 1]!;
+  const span = d.em.get(i);
+  const toks = span ? emphasize(line, span) : line;
   const sign = d.ws.has(i) ? "~" : r.sign;
-  return key ? [sign, r.old, r.new, toks, key] : [sign, r.old, r.new, toks];
+  if (!key) return [sign, r.old, r.new, toks];
+  return r.sign === "+" && d.spans[r.hunk]?.old.count === 0 ? [sign, r.old, r.new, toks, key, 1] : [sign, r.old, r.new, toks, key];
+}
+
+const CHECK_ORDER: ViewCheck["kind"][] = ["introduced", "fails-head", "already", "fail", "unverified", "pass"];
+
+/** Joins the runs of one command into one fact where there is one run at head and at most one at base. */
+export function joinChecks(checks: Report["checks"]): { checks: ViewCheck[]; passed: string[] } {
+  const by = new Map<string, Report["checks"]>();
+  for (const c of checks) by.set(c.command, [...(by.get(c.command) ?? []), c]);
+  const rows: ViewCheck[] = [], passed: string[] = [];
+  for (const [command, runs] of by) {
+    const head = runs.filter((c) => c.at === "head"), base = runs.filter((c) => c.at === "base");
+    if (head.length !== 1 || base.length > 1) {
+      for (const c of runs) rows.push({ kind: c.result === "not-run" ? "unverified" : c.result, command, at: c.at, notes: c.note ? [c.note] : [] });
+      continue;
+    }
+    const h = head[0]!, b = base[0];
+    const notes = [h.note, b?.note].filter((n): n is string => !!n);
+    if (h.result === "pass" && !notes.length) passed.push(command);
+    else rows.push({
+      kind: h.result === "pass" ? "pass" : h.result === "not-run" ? "unverified" : !b ? "fails-head" : b.result === "pass" ? "introduced" : b.result === "fail" ? "already" : "fails-head",
+      command, notes,
+    });
+  }
+  rows.sort((x, y) => CHECK_ORDER.indexOf(x.kind) - CHECK_ORDER.indexOf(y.kind));
+  return { checks: rows, passed };
 }
 
 /** Rows [s, e] of a file, with owner keys. */
@@ -216,10 +263,6 @@ function placeNotes(report: Report, m: Manifest, src: Source, cards: ViewCard[],
     card.notes.push(note);
     placed.push({ note, at: pos.get(card.id) ?? 0 });
   });
-  for (const c of cards) {
-    // A card with a finding opens, unless its code is not loaded yet (the notes then show above its fold bar).
-    if (c.notes.length && c.folded && c.files.every((v) => v.segments.length > 0 || v.blocks.every((bl) => bl.s < 0))) c.folded = false;
-  }
   return placed
     .sort((x, y) => x.note.priority - y.note.priority || x.at - y.at || x.note.row - y.note.row)
     .map((p) => p.note.id);
@@ -363,7 +406,7 @@ export function buildView({ manifest: m, story, findings, report, reviewed, src 
     : !report.report || report.findings.length
       ? { state: "invalid", errors: report.findings.map(fmt) }
       : {
-        state: "ok", verdict: report.report.verdict, summary: report.report.summary, checks: report.report.checks,
+        state: "ok", verdict: report.report.verdict, summary: report.report.summary, ...joinChecks(report.report.checks),
         notes: placeNotes(report.report, m, src, cards, order, cardKeyOf),
       };
 

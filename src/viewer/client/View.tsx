@@ -17,7 +17,8 @@ export type ReviewV =
   | { state: "invalid"; errors: string[]; more: number }
   | {
     state: "ok"; verdict: string; verdictCls: string; summary: string;
-    checks: { cls: string; result: string; command: string; at: string; note: string }[];
+    /** `unrun`: the reviewer ran nothing. `passed`: commands shown on one line. */
+    checks: { cls: string; label: string; command: string; at: string; notes: string[] }[]; passed: string[]; unrun: boolean;
     findings: { id: string; cls: string; pri: string; title: string; loc: string; go: () => void }[];
   };
 
@@ -28,7 +29,8 @@ export type CardV = {
   hasStats: boolean; adds: number; dels: number; isCtx: boolean; ctxRange: string;
   /** `toggle` is null where nothing can be marked. */
   go: () => void; toggle: (() => void) | null; done: boolean; rvLabel: string; partial: string;
-  foldable: boolean; files: FileV[]; foldText: string; foldBtn: string; fold: () => void; farMeta: string;
+  /** `foldBelow`: the fold bar follows the blocks a folded card still shows, and counts the rest. */
+  foldable: boolean; foldBelow: boolean; files: FileV[]; foldText: string; foldBtn: string; fold: () => void; farMeta: string;
   /** Findings drawn above the fold bar: all of the card's, while it is folded. */
   notes: NoteV[]; farFind: string; farFindCls: string;
 };
@@ -56,7 +58,7 @@ export type ViewProps = {
   markLabel: string; markCls: string;
   next: () => void; prev: () => void; markCur: () => void; fit: () => void; zoomIn: () => void; zoomOut: () => void;
   zoom: number; showHint: boolean;
-  settingsOpen: boolean; toggleSettings: () => void;
+  panel: "settings" | "help" | null; toggleSettings: () => void; toggleHelp: () => void;
   /** The choices of the theme setting; `on` marks the one in use. */
   themes: { id: string; label: string; on: boolean; pick: () => void }[];
   /** An exported page: no marking, no progress, no export. Inside groups it shows as null toggles and empty progress texts. */
@@ -105,8 +107,8 @@ function Row({ r, palette }: { r: RowV; palette: CSSProperties[] }) {
         <span className="no">{r.n}</span>
         <span className="sg" title={r.sg === "~" ? "Only whitespace changed on this line; not counted as a change" : undefined}>{r.sg}</span>
         <span className="tx">{r.toks.map((t, i) => (t[0] < 0
-          ? <span key={i} className="w">{t[1]}</span>
-          : <span key={i} style={palette[t[0]]}>{t[1]}</span>))}</span>
+          ? <span key={i} className={t[2] ? "w e" : "w"}>{t[1]}</span>
+          : <span key={i} className={t[2] ? "e" : undefined} style={palette[t[0]]}>{t[1]}</span>))}</span>
       </div>
     );
   }
@@ -156,7 +158,7 @@ function Card({ c, palette }: { c: CardV; palette: CSSProperties[] }) {
         </div>
       ))}
       {c.notes.length > 0 && <div className="cnotes">{c.notes.map((n) => <Note key={n.id} n={n} />)}</div>}
-      {c.foldable && (
+      {c.foldable && !c.foldBelow && (
         <div className="foldbar"><span>{c.foldText}</span><button onClick={c.fold}>{c.foldBtn}</button></div>
       )}
       {c.files.map((f) => (
@@ -176,6 +178,9 @@ function Card({ c, palette }: { c: CardV; palette: CSSProperties[] }) {
           </div>
         </div>
       ))}
+      {c.foldable && c.foldBelow && (
+        <div className="foldbar below"><span>{c.foldText}</span><button onClick={c.fold}>{c.foldBtn}</button></div>
+      )}
     </article>
   );
 }
@@ -271,12 +276,6 @@ export default function View(v: ViewProps) {
             <p className="ovmeta">Pull request  ·  {v.prMeta}</p>
             <h1 className="ovtitle">{v.prTitle}</h1>
             {v.prSummary && <p className="ovsum"><Prose text={v.prSummary} /></p>}
-            {v.know.length > 0 && (
-              <div className="know">
-                <h3>Know this first</h3>
-                <ul>{v.know.map((k, i) => <li key={i}><Prose text={k} /></li>)}</ul>
-              </div>
-            )}
             {v.review.state === "none" && !v.readOnly && (
               <p className="rvnone">No review yet. To get one, give REVIEW.md from the review directory to an agent.</p>
             )}
@@ -295,19 +294,11 @@ export default function View(v: ViewProps) {
             {v.review.state === "ok" && (
               <div className="rvw">
                 <h3 className="ovh">Review</h3>
-                <p className="rvsum"><span className={"rvv " + v.review.verdictCls}>{v.review.verdict}</span><Prose text={v.review.summary} /></p>
-                {v.review.checks.length === 0
-                  ? <p className="rvempty">No checks were run.</p>
-                  : (
-                    <ul className="rvchecks">
-                      {v.review.checks.map((c, i) => (
-                        <li key={i}>
-                          <span className={"rvr " + c.cls}>{c.result}</span>
-                          <span><code>{c.command}</code><span className="rvat">at {c.at}</span>{c.note && <span className="rvcn">{c.note}</span>}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
+                <p className="rvsum">
+                  <span className={"rvv " + v.review.verdictCls}>{v.review.verdict}</span>
+                  {v.review.unrun && <span className="rvby">by reading only: nothing was run</span>}
+                  <Prose text={v.review.summary} />
+                </p>
                 {v.review.findings.length === 0
                   ? <p className="rvempty">No findings.</p>
                   : (
@@ -321,6 +312,28 @@ export default function View(v: ViewProps) {
                       ))}
                     </ol>
                   )}
+                {(v.review.checks.length > 0 || v.review.passed.length > 0) && (
+                  <ul className="rvchecks">
+                    {v.review.checks.map((c, i) => (
+                      <li key={i}>
+                        <span className={"rvr " + c.cls}>{c.label}</span>
+                        <span><code>{c.command}</code>{c.at && <span className="rvat">at {c.at}</span>}{c.notes.map((n, j) => <span key={j} className="rvcn">{n}</span>)}</span>
+                      </li>
+                    ))}
+                    {v.review.passed.length > 0 && (
+                      <li>
+                        <span className="rvr pass">Passed</span>
+                        <span className="rvpass">{v.review.passed.map((p, i) => <code key={i}>{p}</code>)}</span>
+                      </li>
+                    )}
+                  </ul>
+                )}
+              </div>
+            )}
+            {v.know.length > 0 && (
+              <div className="know">
+                <h3>Know this first</h3>
+                <ul>{v.know.map((k, i) => <li key={i}><Prose text={k} /></li>)}</ul>
               </div>
             )}
             <h3 className="ovh">{v.ovHeading}</h3>
@@ -344,20 +357,7 @@ export default function View(v: ViewProps) {
                 </div>
               ))}
             </div>
-            <h3 className="ovh">Arrows</h3>
-            <div className="legend">
-              <LegendItem kind="flow">data flow</LegendItem>
-              <LegendItem kind="uses">uses / calls</LegendItem>
-              <LegendItem kind="tests">tests</LegendItem>
-              <LegendItem kind="conf">configures</LegendItem>
-              <LegendItem kind="rel">related</LegendItem>
-              <LegendItem kind="uses" dot>starts at a line</LegendItem>
-            </div>
-            <div className="keys">
-              <span><kbd>→</kbd> next</span><span><kbd>←</kbd> back</span>{!v.readOnly && <span><kbd>R</kbd> mark reviewed</span>}
-              <span><kbd>F</kbd> fit all</span><span>drag to pan  ·  pinch or ⌘ scroll to zoom</span>
-              <span>click an arrow to jump to its other end</span>
-            </div>
+            <p className="ovkeys">Press <kbd>?</kbd> for keys and the arrow legend.</p>
           </section>
 
           <div className="stack">
@@ -400,10 +400,34 @@ export default function View(v: ViewProps) {
         <button onClick={v.fit}>Fit <kbd>F</kbd></button>
         <div className="sep" />
         {!v.readOnly && <a href="/api/export" download title="Download this page as one read-only HTML file to share">Export</a>}
-        <button className={v.settingsOpen ? "on" : undefined} onClick={v.toggleSettings} aria-label="Settings" aria-expanded={v.settingsOpen} title="Settings">
+        <button className={v.panel === "help" ? "on" : undefined} onClick={v.toggleHelp} aria-label="Keys and arrow legend" aria-expanded={v.panel === "help"} title="Keys and arrow legend (?)">?</button>
+        <button className={v.panel === "settings" ? "on" : undefined} onClick={v.toggleSettings} aria-label="Settings" aria-expanded={v.panel === "settings"} title="Settings">
           <Icon d="M2.5 5h6M12 5h1.5M8.5 5a1.75 1.75 0 1 0 3.5 0a1.75 1.75 0 1 0 -3.5 0M2.5 11h1.5M7.5 11h6M4 11a1.75 1.75 0 1 0 3.5 0a1.75 1.75 0 1 0 -3.5 0" />
         </button>
-        {v.settingsOpen && (
+        {v.panel === "help" && (
+          <div className="settings help" role="group" aria-label="Keys and arrow legend">
+            <h3 className="ovh">Keys</h3>
+            <div className="keys">
+              <span><kbd>→</kbd> next</span><span><kbd>←</kbd> back</span>
+              {!v.readOnly && <><span><kbd>R</kbd> mark reviewed</span><span><kbd>U</kbd> next unreviewed card</span></>}
+              <span><kbd>N</kbd> next finding</span><span><kbd>Shift</kbd> <kbd>N</kbd> previous finding</span>
+              <span><kbd>Backspace</kbd> back to before the last jump</span><span><kbd>Home</kbd> overview</span>
+              <span><kbd>F</kbd> fit all</span><span><kbd>+</kbd> <kbd>−</kbd> zoom</span><span><kbd>?</kbd> this panel</span>
+              <span>drag to pan  ·  pinch or ⌘ scroll to zoom</span>
+              <span>click an arrow to jump to its other end</span>
+            </div>
+            <h3 className="ovh">Arrows</h3>
+            <div className="legend">
+              <LegendItem kind="flow">data flow</LegendItem>
+              <LegendItem kind="uses">uses / calls</LegendItem>
+              <LegendItem kind="tests">tests</LegendItem>
+              <LegendItem kind="conf">configures</LegendItem>
+              <LegendItem kind="rel">related</LegendItem>
+              <LegendItem kind="uses" dot>starts at a line</LegendItem>
+            </div>
+          </div>
+        )}
+        {v.panel === "settings" && (
           <div className="settings" role="group" aria-label="Settings">
             <h3 className="ovh">Settings</h3>
             <div className="setrow">

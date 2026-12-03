@@ -59,9 +59,13 @@ ln -s "$PWD/skills/codestory" ~/.claude/skills/codestory
 |---|---|
 | → / PageDown, ← / PageUp | Next / previous card or page |
 | R | Mark the current card reviewed and move on |
+| U | Next unreviewed card |
+| N / Shift+N | Next / previous review finding |
+| Backspace | Back to where you were before the last jump |
 | F | Fit everything |
 | Home | Back to the overview |
 | + / − | Zoom |
+| ? | Keys and the arrow legend |
 | Drag, scroll | Pan |
 | ⌘ + scroll, pinch | Zoom at the pointer |
 | Click an arrow or its label | Jump to the arrow's other end |
