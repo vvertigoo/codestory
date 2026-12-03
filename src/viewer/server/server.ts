@@ -1,0 +1,96 @@
+// Local review server: 127.0.0.1 only, Host-checked, client bundle built in memory at start.
+
+import { join } from "node:path";
+import { type Review, loadReview, loadStory } from "../../format/review.ts";
+import type { Finding } from "../../format/refs.ts";
+import type { Story } from "../../format/story.ts";
+import { Source } from "./source.ts";
+import { readState, writeState } from "./state.ts";
+import { buildView, fileRowsFor } from "./view.ts";
+
+type Asset = { body: Blob; type: string };
+
+/** Builds the client once per process. All routes stay behind the fetch handler's Host check. */
+let assets: Promise<Map<string, Asset>> | null = null;
+function clientAssets(): Promise<Map<string, Asset>> {
+  assets ??= (async () => {
+    const r = await Bun.build({
+      entrypoints: [join(import.meta.dir, "../client/index.html")],
+      target: "browser",
+      minify: true,
+      define: { "process.env.NODE_ENV": '"production"' },
+    });
+    if (!r.success) throw new Error(`client build failed:\n${r.logs.map(String).join("\n")}`);
+    const map = new Map<string, Asset>();
+    for (const o of r.outputs) map.set(o.path.replace(/^\.\//, "/"), { body: o, type: o.type });
+    map.set("/", map.get("/index.html")!);
+    return map;
+  })();
+  return assets;
+}
+
+const SECURITY_HEADERS = {
+  "x-content-type-options": "nosniff",
+  "content-security-policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self'",
+};
+
+const json = (v: unknown, status = 200) => Response.json(v, { status, headers: SECURITY_HEADERS });
+
+export type Started = { url: string; port: number; stop: () => void };
+
+export async function startServer(dirArg: string, port = 0): Promise<Started> {
+  const r: Review = loadReview(dirArg);
+  const src = new Source(r.repo, r.manifest);
+  const files = await clientAssets();
+
+  /** Story and findings are re-read on every request, so edits to story.json show on reload. */
+  async function current(): Promise<{ story: Story | null; findings: Finding[] }> {
+    await src.loadAll();
+    const s = loadStory(r);
+    if (!s.present) return { story: null, findings: [] };
+    if (s.story) {
+      const ctx = s.story.nodes.flatMap((n) => (n.refs ?? []).map((x) => x.file));
+      await src.loadHead(ctx);
+    }
+    return { story: s.story ?? null, findings: s.findings };
+  }
+
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port,
+    async fetch(req) {
+      const host = req.headers.get("host");
+      if (host !== `127.0.0.1:${server.port}` && host !== `localhost:${server.port}`) {
+        return new Response("forbidden host", { status: 403 });
+      }
+      const url = new URL(req.url);
+      try {
+        if (url.pathname === "/api/view" && req.method === "GET") {
+          const { story, findings } = await current();
+          return json(buildView({ manifest: r.manifest, story, findings, reviewed: readState(r.dir), src }));
+        }
+        if (url.pathname === "/api/rows" && req.method === "GET") {
+          const path = url.searchParams.get("path") ?? "";
+          const from = Number(url.searchParams.get("from")), to = Number(url.searchParams.get("to"));
+          if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < from) return json({ error: "bad range" }, 400);
+          const { story, findings } = await current();
+          const rows = fileRowsFor({ manifest: r.manifest, story, findings, src }, path, from, to);
+          return rows ? json(rows) : json({ error: "unknown path" }, 404);
+        }
+        if (url.pathname === "/api/state" && req.method === "PUT") {
+          const body = (await req.json()) as { reviewed?: unknown };
+          if (!Array.isArray(body.reviewed) || !body.reviewed.every((k) => typeof k === "string")) return json({ error: "expected {reviewed: string[]}" }, 400);
+          writeState(r.dir, body.reviewed as string[]);
+          return json({ ok: true });
+        }
+        const a = req.method === "GET" ? files.get(url.pathname) : undefined;
+        if (a) return new Response(a.body, { headers: { "content-type": a.type, ...SECURITY_HEADERS } });
+        return new Response("not found", { status: 404 });
+      } catch (e) {
+        console.error(e);
+        return json({ error: (e as Error).message }, 500);
+      }
+    },
+  });
+  return { url: `http://127.0.0.1:${server.port}/`, port: server.port!, stop: () => server.stop(true) };
+}

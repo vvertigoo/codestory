@@ -1,0 +1,99 @@
+{
+  "schema": "codestory/1",
+  "diff": { "base": "{{base}}", "head": "{{head}}", "manifest": "{{manifest}}" },
+  "generator": { "tool": "hand-written", "model": "none" },
+  "overview": {
+    "title": "Rate-limit login attempts",
+    "summary": "Login now rejects a client after 5 failed attempts in 15 minutes. Attempts are counted in Redis by a sliding-window limiter, which the login handler calls before comparing passwords.",
+    "context": [
+      "A client is IP + email. One address can still try 5 passwords on every account.",
+      "If Redis is down the limiter allows the login (fails open).",
+      "Two unrelated changes ride along: a logger rename and a longer session TTL."
+    ]
+  },
+  "concerns": [
+    {
+      "id": "rate-limit", "title": "Login rate limiting",
+      "summary": "Refuse a client after 5 failed logins in 15 minutes, counted in Redis.",
+      "nodes": ["session", "limiter", "login", "tests", "config"]
+    },
+    {
+      "id": "logger-rename", "title": "Unrelated: logger rename",
+      "summary": "`log.warn` → `logger.warn` in 6 files. Folded: nothing to reason about.",
+      "nodes": ["rename"]
+    },
+    {
+      "id": "session-ttl", "title": "Unrelated: session TTL raised to 24h",
+      "summary": "A one-line policy change riding along in this PR.",
+      "nodes": ["ttl"]
+    }
+  ],
+  "nodes": [
+    {
+      "id": "session", "kind": "context", "title": "Where login creates a session",
+      "why": "Unchanged. The login handler calls `createSession()` on success; its TTL comes from `config.session`.",
+      "refs": [{ "file": "src/auth/session.ts", "lines": "30-58" }]
+    },
+    {
+      "id": "limiter", "kind": "logic", "title": "Sliding-window limiter",
+      "why": "Counts failed logins per client in a Redis sorted set and answers “may this client try again?”.",
+      "attention": ["Window boundary is inclusive, check the comparison at line 61."],
+      "hunks": ["H22"]
+    },
+    {
+      "id": "login", "kind": "logic", "title": "Login handler checks the limiter",
+      "why": "Asks the limiter before comparing passwords, records each failure, and clears the count on success.",
+      "hunks": [{ "file": "src/auth/login.ts" }]
+    },
+    {
+      "id": "tests", "kind": "test", "title": "Limiter tests",
+      "why": "Runs the limiter against a real Redis: threshold, window edges, sliding, isolation and fail-open.",
+      "hunks": ["H42"]
+    },
+    {
+      "id": "config", "kind": "config", "title": "Redis key prefix and limits",
+      "why": "Adds the 5-in-15-minutes limit to app config and stops Redis from evicting limiter keys early.",
+      "hunks": ["H2", "H4"]
+    },
+    {
+      "id": "rename", "kind": "mechanical", "title": "log.warn renamed to logger.warn",
+      "why": "Import and call-site rename only. No message or behaviour changes.",
+      "hunks": [
+        { "file": "src/api/users.ts" }, { "file": "src/api/orders.ts" }, { "file": "src/jobs/cleanup.ts" },
+        { "file": "src/db/pool.ts" }, { "file": "src/http/errors.ts" }, { "file": "src/mail/send.ts" }
+      ]
+    },
+    {
+      "id": "ttl", "kind": "config", "title": "Session TTL raised to 24h",
+      "why": "Sessions and their cookie now last 24 hours instead of 8.",
+      "hunks": ["H3"]
+    }
+  ],
+  "edges": [
+    {
+      "from": { "node": "login", "file": "src/auth/login.ts", "line": 44 },
+      "to": { "node": "limiter", "file": "src/auth/rate-limiter.ts", "line": 37 },
+      "kind": "uses", "label": "checks before password compare"
+    },
+    {
+      "from": { "node": "login", "file": "src/auth/login.ts", "line": 73 },
+      "to": { "node": "limiter", "file": "src/auth/rate-limiter.ts", "line": 70 },
+      "kind": "uses", "label": "records the failure"
+    },
+    { "from": "login", "to": "session", "kind": "flow", "label": "on success, creates session" },
+    { "from": "tests", "to": "limiter", "kind": "tests" },
+    {
+      "from": { "node": "config", "file": "config/default.ts", "line": 17 },
+      "to": { "node": "limiter", "file": "src/auth/rate-limiter.ts", "line": 12 },
+      "kind": "configures"
+    },
+    {
+      "from": { "node": "ttl", "file": "config/session.ts", "line": 3 },
+      "to": { "node": "session", "file": "src/auth/session.ts", "line": 39 },
+      "kind": "configures"
+    }
+  ],
+  "unplaced": [
+    { "hunks": ["H1"], "reason": "Lockfile. Adds testcontainers and its dependencies for the limiter tests." }
+  ]
+}

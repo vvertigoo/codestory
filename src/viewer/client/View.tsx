@@ -1,0 +1,273 @@
+// The markup of the canvas. Everything it shows comes from App.renderVals().
+
+import type { CSSProperties, ReactNode } from "react";
+import type { Tok } from "../types.ts";
+
+export type RowV =
+  | { ln: true; cls: string; o: string | number; n: string | number; sg: string; toks: Tok[]; anc: string }
+  | { hh: true; label: string; adds: number; dels: number; cls: string; btn: string; toggle: () => void }
+  | { gap: true; text: string; act: (() => void) | null };
+
+export type FileV = { path: string; note: string; adds: number; dels: number; hasStat: boolean; rows: RowV[] };
+
+export type CardV = {
+  id: string; cls: string; kindLabel: string; title: string; why: string; attn: string[];
+  hasStats: boolean; adds: number; dels: number; isCtx: boolean; ctxRange: string;
+  go: () => void; toggle: () => void; done: boolean; rvLabel: string; partial: string;
+  foldable: boolean; files: FileV[]; foldText: string; foldBtn: string; fold: () => void; farMeta: string;
+};
+
+export type GroupV = { id: string; cls: string; label: string; title: string; summary: string; progText: string; pct: number; cols: { cards: CardV[] }[] };
+
+export type ArrowV = { id: string; cls: string; d: string; ht: string; dt: string; dotCls: string; lx: string; ly: string; kindLabel: string; label: string };
+
+export type ViewProps = {
+  setRoot: (el: HTMLDivElement | null) => void; setWorld: (el: HTMLDivElement | null) => void;
+  onKey: (e: React.KeyboardEvent) => void; onFocus: () => void; onBlur: (e: React.FocusEvent) => void;
+  palette: CSSProperties[];
+  ovCls: string; prTitle: string; prSummary: string; know: string[]; prMeta: string;
+  banner: { level: string; text: string; findings: string[]; more: number } | null;
+  ovFarLine: string; ovHeading: string;
+  ovGroups: { key: string; n: string; title: string; warn: string; meta: string; pct: number; prog: string; go: () => void }[];
+  rows: { groups: GroupV[] }[];
+  arrows: ArrowV[];
+  pctW: string; progText: string; progCards: string; posText: string; posTitle: string; pageText: string;
+  markLabel: string; markCls: string;
+  next: () => void; prev: () => void; markCur: () => void; fit: () => void; zoomIn: () => void; zoomOut: () => void;
+  zoom: number; showHint: boolean;
+};
+
+/** Plain text with `backtick` spans as inline code. Never HTML. */
+export function Prose({ text }: { text: string }) {
+  const parts = text.split(/`([^`]+)`/);
+  return <>{parts.map((p, i) => (i % 2 ? <code key={i} className="ic">{p}</code> : p))}</>;
+}
+
+const Check = () => (
+  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M3 8.5l3.2 3L13 4.5" />
+  </svg>
+);
+
+const LegendItem = ({ kind, children, dot }: { kind: string; children: ReactNode; dot?: boolean }) => (
+  <div className={"ak-" + kind}>
+    <svg width="36" height="10" aria-hidden="true">
+      {dot && <path className="adot" d="M2.5 5a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0" style={{ opacity: 1 }} />}
+      <path className="aln" d={dot ? "M6 5 H34" : "M2 5 H34"} style={{ opacity: 1 }} />
+    </svg>
+    {children}
+  </div>
+);
+
+function Row({ r, palette }: { r: RowV; palette: CSSProperties[] }) {
+  if ("ln" in r) {
+    return (
+      <div className={"ln " + r.cls} data-anc={r.anc || undefined}>
+        <span className="no">{r.o}</span>
+        <span className="no">{r.n}</span>
+        <span className="sg">{r.sg}</span>
+        <span className="tx">{r.toks.map((t, i) => (t[0] < 0
+          ? <span key={i} className="w">{t[1]}</span>
+          : <span key={i} style={palette[t[0]]}>{t[1]}</span>))}</span>
+      </div>
+    );
+  }
+  if ("hh" in r) {
+    return (
+      <div className={"hh " + r.cls}>
+        <span className="hhl">{r.label}</span>
+        <span><span className="add">+{r.adds}</span> <span className="del">−{r.dels}</span></span>
+        <button onClick={r.toggle}><span className="box" />{r.btn}</button>
+      </div>
+    );
+  }
+  return r.act
+    ? <button className="gap" onClick={r.act}>{r.text}</button>
+    : <div className="gap static">{r.text}</div>;
+}
+
+function Card({ c, palette }: { c: CardV; palette: CSSProperties[] }) {
+  return (
+    <article className={"card " + c.cls} data-card={c.id}>
+      <div className="cfar" aria-hidden="true">
+        <div className="cfar-m">{c.farMeta}</div>
+        <div className="cfar-t">{c.title}</div>
+        {c.done && <div className="cfar-d">✓ Reviewed</div>}
+      </div>
+      <header className="chead">
+        <span className="kind">{c.kindLabel}</span>
+        <button className="ctitle" onClick={c.go}>{c.title}</button>
+        {c.partial && <span className="partial">{c.partial}</span>}
+        {c.hasStats && <span className="cstat"><span className="add">+{c.adds}</span> <span className="del">−{c.dels}</span></span>}
+        {c.isCtx && <span className="cstat">{c.ctxRange}</span>}
+        <button className="rv" onClick={c.toggle} aria-pressed={c.done}>
+          {c.done ? <Check /> : <span className="box" />}
+          {c.rvLabel}
+        </button>
+      </header>
+      {c.why && <p className="why"><Prose text={c.why} /></p>}
+      {c.attn.map((a, i) => (
+        <div className="attn" key={i}>
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M8 1.8l6.4 11.4H1.6z" /><path d="M8 6.3v3.2" /><path d="M8 11.6v.1" />
+          </svg>
+          <span><b>Pay attention:</b> <Prose text={a} /></span>
+        </div>
+      ))}
+      {c.foldable && (
+        <div className="foldbar"><span>{c.foldText}</span><button onClick={c.fold}>{c.foldBtn}</button></div>
+      )}
+      {c.files.map((f) => (
+        <div className="file" key={f.path}>
+          <div className="fhead">
+            <span className="fpath">{f.path}{f.note && <span className="fnote">{f.note}</span>}</span>
+            {f.hasStat && <span className="fs"><span className="add">+{f.adds}</span> <span className="del">−{f.dels}</span></span>}
+            {c.isCtx && <span className="fs">unchanged</span>}
+          </div>
+          <div className="code">
+            {f.rows.map((r, i) => <Row key={i} r={r} palette={palette} />)}
+          </div>
+        </div>
+      ))}
+    </article>
+  );
+}
+
+function Group({ g, palette }: { g: GroupV; palette: CSSProperties[] }) {
+  return (
+    <section className={"group " + g.cls} data-group={g.id}>
+      <div className="gfar" aria-hidden="true">{g.title}<span>{g.progText} reviewed</span></div>
+      <header className="ghead">
+        <div>
+          <p className="glabel">{g.label}</p>
+          <h2 className="gtitle">{g.title}</h2>
+          <p className="gsum"><Prose text={g.summary} /></p>
+        </div>
+        <div className="gprog">
+          <span>{g.progText} reviewed</span>
+          <div className="bar"><div style={{ width: g.pct + "%" }} /></div>
+        </div>
+      </header>
+      <div className="gcols">
+        {g.cols.map((col, ci) => (
+          <div className="gcol" key={ci}>
+            {col.cards.map((c) => <Card key={c.id} c={c} palette={palette} />)}
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function Arrow({ a }: { a: ArrowV }) {
+  return (
+    <>
+      <svg className={"arr " + a.cls} width="8" height="8">
+        <path className="aln" d={a.d} />
+        <path className="ahd" d="M1 0 L-12 -6.5 L-12 6.5 Z" style={{ transform: a.ht }} />
+        <path className={"adot " + a.dotCls} d="M-4.5 0a4.5 4.5 0 1 0 9 0a4.5 4.5 0 1 0 -9 0" style={{ transform: a.dt }} />
+      </svg>
+      <div className={"alabel " + a.cls} style={{ left: a.lx + "px", top: a.ly + "px" }}>
+        <span className="akl">{a.kindLabel}</span>
+        {a.label && <span>{a.label}</span>}
+      </div>
+    </>
+  );
+}
+
+const Icon = ({ d }: { d: string }) => (
+  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>
+);
+
+export default function View(v: ViewProps) {
+  return (
+    <div className="app" ref={v.setRoot} onKeyDown={v.onKey} onFocus={v.onFocus} onBlur={v.onBlur} aria-label="codestory canvas">
+      <div className="world" ref={v.setWorld}>
+        <div className="wrow">
+          <section className={"card ov " + v.ovCls} data-card="overview">
+            <div className="ovfar" aria-hidden="true">
+              <div className="t">{v.prTitle}</div>
+              <div className="m">{v.ovFarLine}</div>
+              <div className="m">{v.prMeta}  ·  {v.progText} reviewed</div>
+            </div>
+            {v.banner && (
+              <div className={"banner " + v.banner.level} role="alert">
+                <b>{v.banner.text}</b>
+                <ul>
+                  {v.banner.findings.map((f, i) => <li key={i}>{f}</li>)}
+                  {v.banner.more > 0 && <li>and {v.banner.more} more (run codestory validate)</li>}
+                </ul>
+              </div>
+            )}
+            <p className="ovmeta">Pull request  ·  {v.prMeta}</p>
+            <h1 className="ovtitle">{v.prTitle}</h1>
+            {v.prSummary && <p className="ovsum"><Prose text={v.prSummary} /></p>}
+            {v.know.length > 0 && (
+              <div className="know">
+                <h3>Know this first</h3>
+                <ul>{v.know.map((k, i) => <li key={i}><Prose text={k} /></li>)}</ul>
+              </div>
+            )}
+            <h3 className="ovh">{v.ovHeading}</h3>
+            <div className="ovgroups">
+              {v.ovGroups.map((g) => (
+                <button key={g.key} className={"ovg " + g.warn} onClick={g.go}>
+                  <span className="ovn">{g.n}</span>
+                  <span><span className="ovgt">{g.title}</span><span className="ovgm">{g.meta}</span></span>
+                  <span className="ovgp"><span className="bar"><span style={{ width: g.pct + "%" }} /></span>{g.prog} lines</span>
+                </button>
+              ))}
+            </div>
+            <h3 className="ovh">Arrows</h3>
+            <div className="legend">
+              <LegendItem kind="flow">data flow</LegendItem>
+              <LegendItem kind="uses">uses / calls</LegendItem>
+              <LegendItem kind="tests">tests</LegendItem>
+              <LegendItem kind="conf">configures</LegendItem>
+              <LegendItem kind="rel">related</LegendItem>
+              <LegendItem kind="uses" dot>starts at a line</LegendItem>
+            </div>
+            <div className="keys">
+              <span><kbd>→</kbd> next</span><span><kbd>←</kbd> back</span><span><kbd>R</kbd> mark reviewed</span>
+              <span><kbd>F</kbd> fit all</span><span>drag to pan  ·  pinch or ⌘ scroll to zoom</span>
+            </div>
+          </section>
+
+          <div className="stack">
+            {v.rows.map((row, ri) => (
+              <div className="grow" key={ri}>
+                {row.groups.map((g) => <Group key={g.id} g={g} palette={v.palette} />)}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="arrows" aria-hidden="true">
+          {v.arrows.map((a) => <Arrow key={a.id} a={a} />)}
+        </div>
+      </div>
+
+      {v.showHint && <div className="hint">Click the canvas to use the keyboard</div>}
+
+      <div className="strip" role="toolbar" aria-label="Review controls">
+        <div className="sprog">
+          <div className="bar"><div style={{ width: v.pctW }} /></div>
+          <span>{v.progText}  ·  {v.progCards}</span>
+        </div>
+        <div className="sep" />
+        <button onClick={v.prev} aria-label="Previous (left arrow)"><Icon d="M10 3.5L5.5 8l4.5 4.5" /></button>
+        <div className="spos">
+          <b>{v.posTitle}</b>
+          <span>{v.posText}{v.pageText && "  ·  " + v.pageText}</span>
+        </div>
+        <button onClick={v.next} aria-label="Next (right arrow)"><Icon d="M6 3.5L10.5 8 6 12.5" /></button>
+        <button className={v.markCls} onClick={v.markCur}>{v.markLabel} <kbd>R</kbd></button>
+        <div className="sep" />
+        <button onClick={v.zoomOut} aria-label="Zoom out"><Icon d="M3.5 8h9" /></button>
+        <span className="zp">{v.zoom}%</span>
+        <button onClick={v.zoomIn} aria-label="Zoom in"><Icon d="M3.5 8h9M8 3.5v9" /></button>
+        <button onClick={v.fit}>Fit <kbd>F</kbd></button>
+      </div>
+    </div>
+  );
+}

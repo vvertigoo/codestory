@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: redis-config
+  namespace: auth
+  labels:
+    app.kubernetes.io/name: redis
+data:
+  redis.conf: |
+    maxmemory 512mb
+    # Evict only keys that carry a TTL. Session and limiter keys all do,
+    # and allkeys-lru could drop a limiter counter mid-window.
+    maxmemory-policy volatile-lru
+    maxmemory-samples 10
+    appendonly yes
+    appendfsync everysec
+    save ""

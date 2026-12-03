@@ -1,0 +1,609 @@
+// Port of the prototype's App.jsx: camera, review state, and view building, driven by ViewData.
+
+import React from "react";
+import type { ArrowKind, Block, Row, ViewCard, ViewData, ViewFile, ViewGroup } from "../types.ts";
+import { fetchRows, putState } from "./api.ts";
+import View, { type ArrowV, type CardV, type GroupV, type RowV, type ViewProps } from "./View.tsx";
+
+const CARD_W = 760;
+const TOP_M = 64;
+const BOT_M = 104;
+const FAR_AT = 0.45;
+const BANNER_MAX = 12;
+const KIND_LABEL: Record<string, string> = { logic: "Logic", interface: "Interface", data: "Data", test: "Test", config: "Config", docs: "Docs", mechanical: "Mechanical", context: "Context", uncovered: "Not covered" };
+const ARROW_CLS: Record<ArrowKind, string> = { flow: "flow", uses: "uses", tests: "tests", configures: "conf", related: "rel" };
+const ARROW_LABEL: Record<ArrowKind, string> = { flow: "data flow", uses: "uses", tests: "tests", configures: "configures", related: "related" };
+const NOTE_LABEL: Record<string, string> = { binary: "binary", generated: "generated", large: "large", mode: "mode change", renamed: "renamed", submodule: "submodule" };
+
+const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+
+type Rect = { x: number; y: number; w: number; h: number; hy: number };
+type Geo = { cards: Record<string, Rect>; lines: Record<string, { y: number; h: number }>; groups: Record<string, Rect>; bounds: Rect };
+type Ext = Record<string, { up: number; down: number }>;
+type State = { cur: number; page: number; rev: Set<string>; unfold: Record<string, boolean>; ext: Ext; geo: Geo | null; zoom: number; focused: boolean; rowsVer: number };
+type Anc = Record<string, { kind: string; hot: boolean }>;
+
+export default class App extends React.Component<{ data: ViewData }, State> {
+  D: ViewData;
+  /** One style object per palette entry, shared by every token. */
+  styles: React.CSSProperties[];
+  byId: Record<string, ViewCard> = {};
+  groupById: Record<string, ViewGroup> = {};
+  /** Row cache per path, by unified row index. Rows of one path are identical in every card. */
+  rows = new Map<string, (Row | undefined)[]>();
+  cam = { x: 0, y: 0, s: 1 };
+  vw = 1440; vh = 900;
+  centered = false;
+  geo: Geo | null = null;
+  geoStr = "";
+  root: HTMLDivElement | null = null;
+  world: HTMLDivElement | null = null;
+  drag: { id: number; x: number; y: number; cx: number; cy: number; on: boolean } | null = null;
+  suppress = false;
+  ro?: ResizeObserver;
+  raf = 0;
+  lateT?: number;
+  settleT?: number;
+
+  constructor(props: { data: ViewData }) {
+    super(props);
+    this.D = props.data;
+    this.styles = this.D.palette.map((p) => (p.italic ? { color: p.color, fontStyle: "italic" } : { color: p.color }));
+    for (const c of this.D.cards) {
+      this.byId[c.id] = c;
+      for (const f of c.files) for (const seg of f.segments) this.putRows(f.path, seg.s, seg.rows);
+    }
+    for (const g of this.D.groups) this.groupById[g.id] = g;
+    this.state = { cur: 0, page: 0, rev: new Set(this.D.reviewed), unfold: {}, ext: {}, geo: null, zoom: 100, focused: false, rowsVer: 0 };
+  }
+
+  putRows(path: string, s: number, rows: Row[]) {
+    let arr = this.rows.get(path);
+    if (!arr) this.rows.set(path, (arr = []));
+    rows.forEach((r, i) => { arr![s + i] = r; });
+  }
+
+  /** Makes sure rows [s, e] of a path are cached, fetching the missing run. */
+  async ensure(path: string, total: number, s: number, e: number): Promise<void> {
+    s = Math.max(0, s); e = Math.min(total - 1, e);
+    const arr = this.rows.get(path) ?? [];
+    let a = s; while (a <= e && arr[a]) a++;
+    let b = e; while (b >= a && arr[b]) b--;
+    if (a > b) return;
+    this.putRows(path, a, await fetchRows(path, a, b));
+  }
+
+  setRoot = (el: HTMLDivElement | null) => { this.root = el; };
+  setWorld = (el: HTMLDivElement | null) => { this.world = el; };
+  onFocus = () => { if (!this.state.focused) this.setState({ focused: true }); };
+  onBlur = (e: React.FocusEvent) => {
+    if (this.root && e.relatedTarget && this.root.contains(e.relatedTarget as Node)) return;
+    if (this.state.focused) this.setState({ focused: false });
+  };
+  onKey = (e: React.KeyboardEvent) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const k = e.key;
+    let handled = true;
+    if (k === "ArrowRight" || k === "PageDown") this.next();
+    else if (k === "ArrowLeft" || k === "PageUp") this.prev();
+    else if (k === "r" || k === "R") this.markCur();
+    else if (k === "f" || k === "F") this.fit();
+    else if (k === "Home") this.go(0, 0);
+    else if (k === "+" || k === "=") this.zoomBy(1.25);
+    else if (k === "-" || k === "_") this.zoomBy(0.8);
+    else handled = false;
+    if (handled) e.preventDefault();
+  };
+  next = () => this.step(1);
+  prev = () => this.step(-1);
+  markCur = () => {
+    const c = this.byId[this.D.order[this.state.cur]!];
+    if (c) this.setRev(c.markKeys, true);
+    if (this.state.cur < this.D.order.length - 1) this.go(this.state.cur + 1, 0);
+  };
+  fit = () => this.doFit(true);
+  zoomIn = () => this.zoomBy(1.25);
+  zoomOut = () => this.zoomBy(0.8);
+
+  // pointer + wheel (attached natively for passive:false and to avoid re-renders while panning)
+  wheel = (e: WheelEvent) => {
+    if ((e.target as Element).closest?.(".strip")) return;
+    e.preventDefault();
+    const r = this.root!.getBoundingClientRect();
+    const mx = e.clientX - r.left, my = e.clientY - r.top;
+    let dx = e.deltaX, dy = e.deltaY;
+    if (e.deltaMode === 1) { dx *= 16; dy *= 16; }
+    if (e.ctrlKey || e.metaKey) this.zoomAt(mx, my, clamp(Math.exp(-dy * 0.0075), 0.6, 1.6), false);
+    else { this.cam.x -= dx; this.cam.y -= dy; this.apply(false); }
+  };
+  pdown = (e: PointerEvent) => {
+    if (e.button !== 0 && e.button !== 1) return;
+    if ((e.target as Element).closest?.(".strip")) return;
+    if (this.root && document.activeElement !== this.root && !this.root.contains(document.activeElement)) this.root.focus({ preventScroll: true });
+    this.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, cx: this.cam.x, cy: this.cam.y, on: false };
+  };
+  pmove = (e: PointerEvent) => {
+    const d = this.drag;
+    if (!d || d.id !== e.pointerId) return;
+    const dx = e.clientX - d.x, dy = e.clientY - d.y;
+    if (!d.on && Math.hypot(dx, dy) > 4) {
+      d.on = true;
+      try { this.root!.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+      this.root!.classList.add("panning");
+      window.getSelection?.()?.removeAllRanges();
+    }
+    if (d.on) { this.cam.x = d.cx + dx; this.cam.y = d.cy + dy; this.apply(false); }
+  };
+  pup = (e: PointerEvent) => {
+    const d = this.drag;
+    if (!d || d.id !== e.pointerId) return;
+    if (d.on) { this.suppress = true; setTimeout(() => { this.suppress = false; }, 60); }
+    this.root!.classList.remove("panning");
+    this.drag = null;
+  };
+  clickCap = (e: MouseEvent) => { if (this.suppress) { e.stopPropagation(); e.preventDefault(); this.suppress = false; } };
+
+  override componentDidMount() {
+    const r = this.root;
+    if (!r) return;
+    r.tabIndex = 0;
+    r.addEventListener("wheel", this.wheel, { passive: false });
+    r.addEventListener("pointerdown", this.pdown);
+    r.addEventListener("pointermove", this.pmove);
+    r.addEventListener("pointerup", this.pup);
+    r.addEventListener("pointercancel", this.pup);
+    r.addEventListener("click", this.clickCap, true);
+    r.focus({ preventScroll: true });
+    this.vw = r.clientWidth || 1440; this.vh = r.clientHeight || 900;
+    this.ro = new ResizeObserver(() => {
+      const w = r.clientWidth, h = r.clientHeight;
+      if (w && h && (w !== this.vw || h !== this.vh)) {
+        this.vw = w; this.vh = h;
+        if (this.centered) this.go(this.state.cur, this.state.page, false);
+      }
+    });
+    this.ro.observe(r);
+    this.measure();
+    document.fonts?.ready.then(() => this.measure());
+    this.lateT = window.setTimeout(() => this.measure(), 900);
+  }
+
+  override componentWillUnmount() {
+    const r = this.root;
+    if (r) {
+      r.removeEventListener("wheel", this.wheel);
+      r.removeEventListener("pointerdown", this.pdown);
+      r.removeEventListener("pointermove", this.pmove);
+      r.removeEventListener("pointerup", this.pup);
+      r.removeEventListener("pointercancel", this.pup);
+      r.removeEventListener("click", this.clickCap, true);
+    }
+    this.ro?.disconnect();
+    clearTimeout(this.lateT); clearTimeout(this.settleT);
+    cancelAnimationFrame(this.raf);
+  }
+
+  override componentDidUpdate() {
+    cancelAnimationFrame(this.raf);
+    this.raf = requestAnimationFrame(() => this.measure());
+  }
+
+  // ---------- geometry ----------
+  measure() {
+    const w = this.world;
+    if (!w) return;
+    const pos = (el: HTMLElement) => {
+      let x = 0, y = 0;
+      let e: HTMLElement | null = el;
+      while (e && e !== w) { x += e.offsetLeft; y += e.offsetTop; e = e.offsetParent as HTMLElement | null; }
+      return { x, y };
+    };
+    const cards: Geo["cards"] = {}, lines: Geo["lines"] = {}, groups: Geo["groups"] = {};
+    w.querySelectorAll<HTMLElement>("[data-card]").forEach((el) => {
+      const p = pos(el);
+      const head = el.querySelector<HTMLElement>(".chead");
+      const hy = head ? head.offsetTop + head.offsetHeight / 2 : 40;
+      cards[el.getAttribute("data-card")!] = { x: p.x, y: p.y, w: el.offsetWidth, h: el.offsetHeight, hy };
+    });
+    w.querySelectorAll<HTMLElement>("[data-group]").forEach((el) => { const p = pos(el); groups[el.getAttribute("data-group")!] = { x: p.x, y: p.y, w: el.offsetWidth, h: el.offsetHeight, hy: 0 }; });
+    w.querySelectorAll<HTMLElement>("[data-anc]").forEach((el) => { const k = el.getAttribute("data-anc"); if (!k) return; const p = pos(el); lines[k] = { y: p.y, h: el.offsetHeight }; });
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const r of [...Object.values(cards), ...Object.values(groups)]) { x0 = Math.min(x0, r.x); y0 = Math.min(y0, r.y); x1 = Math.max(x1, r.x + r.w); y1 = Math.max(y1, r.y + r.h); }
+    if (!isFinite(x0)) return;
+    const geo: Geo = { cards, lines, groups, bounds: { x: x0 - 80, y: y0 - 240, w: x1 - x0 + 160, h: y1 - y0 + 320, hy: 0 } };
+    const str = JSON.stringify(geo);
+    const changed = str !== this.geoStr;
+    this.geoStr = str;
+    this.geo = geo;
+    if (changed) this.setState({ geo });
+    if (!this.centered) { this.centered = true; this.go(0, 0, false); }
+  }
+
+  readS() { return clamp((this.vw - 120) / CARD_W, 0.5, 1.15); }
+
+  camFor(i: number, page: number) {
+    const id = this.D.order[i]!;
+    const R = this.geo?.cards[id];
+    if (!R) return null;
+    const avail = this.vh - TOP_M - BOT_M;
+    let s = this.readS();
+    if (id === "overview") s = clamp(avail / R.h, 0.5, s);
+    const x = this.vw / 2 - (R.x + R.w / 2) * s;
+    const ph = avail / s;
+    if (R.h <= ph + 1) return { x, y: TOP_M + (avail - R.h * s) / 2 - R.y * s, s, pages: 1 };
+    const stepW = ph - 72 / s;
+    const pages = 1 + Math.ceil((R.h - ph) / stepW);
+    const p = clamp(page, 0, pages - 1);
+    const top = Math.min(R.y + p * stepW, R.y + R.h - ph);
+    return { x, y: TOP_M - top * s, s, pages };
+  }
+
+  pagesOf(i: number) { return this.camFor(i, 0)?.pages ?? 1; }
+
+  go(i: number, page: number, anim = true) {
+    i = clamp(i, 0, this.D.order.length - 1);
+    const c = this.camFor(i, page);
+    if (!c) return;
+    page = clamp(page, 0, c.pages - 1);
+    this.cam = { x: c.x, y: c.y, s: c.s };
+    this.apply(anim);
+    if (i !== this.state.cur || page !== this.state.page) this.setState({ cur: i, page });
+  }
+
+  step(dir: number) {
+    const { cur, page } = this.state;
+    if (dir > 0) {
+      if (page < this.pagesOf(cur) - 1) this.go(cur, page + 1);
+      else if (cur < this.D.order.length - 1) this.go(cur + 1, 0);
+      else this.go(cur, page);
+    } else {
+      if (page > 0) this.go(cur, page - 1);
+      else if (cur > 0) this.go(cur - 1, this.pagesOf(cur - 1) - 1);
+      else this.go(0, 0);
+    }
+  }
+
+  doFit(anim: boolean) {
+    const g = this.geo;
+    if (!g) return;
+    const b = g.bounds;
+    const avail = this.vh - TOP_M - BOT_M;
+    const s = Math.min((this.vw - 80) / b.w, avail / b.h);
+    this.cam = { s, x: (this.vw - b.w * s) / 2 - b.x * s, y: TOP_M + (avail - b.h * s) / 2 - b.y * s };
+    this.apply(anim);
+  }
+
+  zoomAt(mx: number, my: number, f: number, anim: boolean) {
+    const c = this.cam;
+    const s2 = clamp(c.s * f, 0.06, 2.5);
+    const wx = (mx - c.x) / c.s, wy = (my - c.y) / c.s;
+    this.cam = { s: s2, x: mx - wx * s2, y: my - wy * s2 };
+    this.apply(anim);
+  }
+
+  zoomBy(f: number) { this.zoomAt(this.vw / 2, this.vh / 2, f, true); }
+
+  apply(anim: boolean) {
+    const w = this.world, r = this.root;
+    if (!w || !r) return;
+    const { x, y, s } = this.cam;
+    w.classList.toggle("glide", anim);
+    r.classList.toggle("glide", anim);
+    w.classList.add("moving");
+    w.style.transform = `translate(${x.toFixed(2)}px,${y.toFixed(2)}px) scale(${s.toFixed(4)})`;
+    const inv = Math.min(1 / s, 6);
+    w.style.setProperty("--inv", inv.toFixed(3));
+    w.style.setProperty("--sw", Math.max(1, inv).toFixed(3));
+    w.classList.toggle("far", s < FAR_AT);
+    let gs = 24 * s;
+    while (gs < 14) gs *= 3;
+    r.style.backgroundSize = `${gs.toFixed(2)}px ${gs.toFixed(2)}px`;
+    r.style.backgroundPosition = `${x.toFixed(1)}px ${y.toFixed(1)}px`;
+    clearTimeout(this.settleT);
+    this.settleT = window.setTimeout(() => {
+      w.classList.remove("moving", "glide");
+      r.classList.remove("glide");
+      const z = Math.round(s * 100);
+      if (z !== this.state.zoom) this.setState({ zoom: z });
+    }, anim ? 640 : 180);
+  }
+
+  // ---------- review state: a set of placement keys (plus ctx:<id> for context cards) ----------
+  setRev(keys: string[], on: boolean) {
+    const rev = new Set(this.state.rev);
+    for (const k of keys) { if (on) rev.add(k); else rev.delete(k); }
+    this.setState({ rev });
+    putState([...rev]);
+  }
+
+  allIn(keys: string[]) { return keys.length > 0 && keys.every((k) => this.state.rev.has(k)); }
+  cardDone(c: ViewCard) { return this.allIn(c.markKeys); }
+
+  cardLines(c: ViewCard) {
+    let total = 0, rev = 0;
+    for (const f of c.files) for (const b of f.blocks) {
+      total += b.adds + b.dels;
+      if (this.allIn(b.keys)) rev += b.adds + b.dels;
+    }
+    return { total, rev };
+  }
+
+  toggleCard(c: ViewCard) { this.setRev(c.markKeys, !this.cardDone(c)); }
+  toggleBlock(b: Block) { this.setRev(b.keys, !this.allIn(b.keys)); }
+
+  expand(c: ViewCard, f: ViewFile, bi: number, dir: "up" | "down", amount: number) {
+    const k = `${c.id}/${f.path}/${bi}`;
+    const e = { up: 0, down: 0, ...this.state.ext[k] };
+    e[dir] += amount;
+    const b = f.blocks[bi]!;
+    this.ensure(f.path, f.total, b.s - e.up, b.e + e.down).then(
+      () => this.setState((st) => ({ ext: { ...st.ext, [k]: e } })),
+      (err) => console.error(err),
+    );
+  }
+
+  toggleFold(c: ViewCard, open: boolean) {
+    if (open) { this.setState((st) => ({ unfold: { ...st.unfold, [c.id]: false } })); return; }
+    Promise.all(c.files.flatMap((f) => f.blocks.filter((b) => b.s >= 0).map((b) => this.ensure(f.path, f.total, b.s, b.e)))).then(
+      () => this.setState((st) => ({ unfold: { ...st.unfold, [c.id]: true } })),
+      (err) => console.error(err),
+    );
+  }
+
+  // ---------- view building ----------
+  fileRows(c: ViewCard, f: ViewFile, anc: Anc, cardDone: boolean): RowV[] {
+    const st = this.state;
+    const N = f.total;
+    const cache = this.rows.get(f.path) ?? [];
+    const own = new Set(c.markKeys);
+    const isCtx = c.kind === "context";
+    const rows: RowV[] = [];
+    const hh = (b: Block) => {
+      const on = cardDone || this.allIn(b.keys);
+      rows.push({ hh: true, label: b.label, adds: b.adds, dels: b.dels, cls: on ? "on" : "", btn: on ? "Block reviewed" : "Mark block", toggle: () => this.toggleBlock(b) });
+    };
+    // Files without rows (binary, submodule, mode-only, pure rename): a header per block, nothing else.
+    for (const b of f.blocks) if (b.s < 0) hh(b);
+    const ranges = f.blocks.map((b, bi) => ({ b, bi })).filter(({ b }) => b.s >= 0).map(({ b, bi }) => {
+      const e = st.ext[`${c.id}/${f.path}/${bi}`] ?? { up: 0, down: 0 };
+      return { bi, s: Math.max(0, b.s - e.up), e: Math.min(N - 1, b.e + e.down) };
+    }).sort((x, y) => x.s - y.s);
+    const merged: { s: number; e: number; bs: number[] }[] = [];
+    for (const r of ranges) {
+      const last = merged[merged.length - 1];
+      if (last && r.s <= last.e + 1) { last.e = Math.max(last.e, r.e); last.bs.push(r.bi); }
+      else merged.push({ s: r.s, e: r.e, bs: [r.bi] });
+    }
+    const gap = (text: string, act: () => void) => rows.push({ gap: true, act, text });
+    const showAmt = (hidden: number) => (hidden <= 15 ? hidden : 10);
+    if (merged.length && merged[0]!.s > 0) {
+      const m = merged[0]!, hidden = m.s, b = f.blocks[m.bs[0]!]!, amt = showAmt(hidden);
+      gap(`↑  ${plural(hidden, "line")} above  ·  show ${amt === hidden ? "all" : amt}`, () => this.expand(c, f, m.bs[0]!, "up", b.s - m.s + amt));
+    }
+    merged.forEach((m, mi) => {
+      if (mi > 0) {
+        const prev = merged[mi - 1]!;
+        const hidden = m.s - prev.e - 1, b = f.blocks[m.bs[0]!]!, amt = showAmt(hidden);
+        gap(`↕  ${plural(hidden, "line")} unchanged  ·  show ${amt === hidden ? "all" : amt}`, () => this.expand(c, f, m.bs[0]!, "up", b.s - m.s + amt));
+      }
+      for (let i = m.s; i <= m.e; i++) {
+        if (!isCtx) for (const bi of m.bs) { const b = f.blocks[bi]!; if (i === Math.max(m.s, b.s)) hh(b); }
+        const r = cache[i];
+        if (!r) continue;
+        let [sign] = r;
+        const [, o, n, toks, key] = r;
+        // Lines owned by another card: an added line reads as context, a deleted one is left out.
+        const mine = !!key && own.has(key);
+        if (key && !mine) { if (sign === "-") continue; sign = " "; }
+        const hd = mine && (cardDone || st.rev.has(key!));
+        const kNew = n !== null ? `${c.id}|${f.path}|new|${n}` : "";
+        const kOld = o !== null ? `${c.id}|${f.path}|old|${o}` : "";
+        const ak = sign !== "-" && kNew && anc[kNew] ? kNew : sign !== "+" && kOld && anc[kOld] ? kOld : "";
+        const a = ak ? anc[ak] : undefined;
+        let cls = sign === "+" ? "a" : sign === "-" ? "d" : "";
+        if (hd) cls += " hd";
+        if (a) cls += ` anc ak-${a.kind}${a.hot ? " ahot" : ""}`;
+        const shown = sign === "-" ? "" : n ?? "";
+        rows.push({ ln: true, cls, o: o ?? "", n: shown, sg: sign === "+" ? "+" : sign === "-" ? "−" : "", toks, anc: ak });
+      }
+    });
+    if (merged.length) {
+      const m = merged[merged.length - 1]!;
+      const hidden = N - 1 - m.e;
+      if (hidden > 0) {
+        const bi = m.bs[m.bs.length - 1]!, b = f.blocks[bi]!, amt = showAmt(hidden);
+        gap(`↓  ${plural(hidden, "line")} below  ·  show ${amt === hidden ? "all" : amt}`, () => this.expand(c, f, bi, "down", m.e - b.e + amt));
+      }
+    }
+    return rows;
+  }
+
+  cardView(c: ViewCard, curId: string, nxId: string | undefined, anc: Anc): CardV {
+    const st = this.state;
+    const idx = this.D.order.indexOf(c.id);
+    const done = this.cardDone(c);
+    const isCtx = c.kind === "context";
+    const open = !c.folded || !!st.unfold[c.id];
+    let cls = "kk-" + c.kind;
+    if (isCtx) cls += " ctx";
+    if (c.kind === "uncovered") cls += " unc";
+    if (done) cls += " rev";
+    if (c.id === curId) cls += " cur";
+    if (c.id === nxId) cls += " nx";
+    if (!open) cls += " folded";
+    const lines = this.cardLines(c);
+    const partial = !done && !isCtx && lines.rev > 0 ? `${lines.rev} of ${lines.total} lines` : "";
+    const adds = c.files.reduce((s, f) => s + f.adds, 0), dels = c.files.reduce((s, f) => s + f.dels, 0);
+    const files = open ? c.files.map((f) => ({
+      path: f.oldPath ? `${f.oldPath} → ${f.path}` : f.path,
+      note: f.note ? NOTE_LABEL[f.note]! : "",
+      adds: f.adds, dels: f.dels, hasStat: !isCtx,
+      rows: this.fileRows(c, f, anc, done),
+    })) : [];
+    const b0 = isCtx ? c.files[0]?.blocks[0] : undefined;
+    return {
+      id: c.id, cls, kindLabel: KIND_LABEL[c.kind] ?? c.kind, title: c.title, why: c.why, attn: c.attention,
+      hasStats: !isCtx, adds, dels, isCtx,
+      ctxRange: b0?.label ?? "",
+      go: () => this.go(idx, 0),
+      toggle: () => this.toggleCard(c),
+      done,
+      rvLabel: isCtx ? (done ? "Read" : "Mark read") : done ? "Reviewed" : "Mark reviewed",
+      partial,
+      foldable: c.folded, files,
+      foldText: `${plural(c.files.length, "file")}  ·  ${adds + dels} changed lines`,
+      foldBtn: open ? "Fold" : "Show changes",
+      fold: () => this.toggleFold(c, open),
+      farMeta: isCtx ? "Context" : `${KIND_LABEL[c.kind] ?? c.kind}  +${adds} −${dels}`,
+    };
+  }
+
+  arrowViews(curId: string): ArrowV[] {
+    const g = this.state.geo;
+    if (!g) return [];
+    const out: ArrowV[] = [];
+    const lineY = (ep: ViewData["arrows"][number]["from"]) => {
+      if (!ep.line) return null;
+      const l = g.lines[`${ep.card}|${ep.path}|${ep.side ?? "new"}|${ep.line}`];
+      return l ? l.y + Math.min(l.h, 20) / 2 : null;
+    };
+    for (const a of this.D.arrows) {
+      const R1 = g.cards[a.from.card], R2 = g.cards[a.to.card];
+      if (!R1 || !R2) continue;
+      // An end without a visible anchor line attaches at the card's header row.
+      const y1 = lineY(a.from), y2 = lineY(a.to);
+      let p0: [number, number], p3: [number, number], n0: [number, number], n3: [number, number];
+      const hOverlap = Math.min(R1.x + R1.w, R2.x + R2.w) - Math.max(R1.x, R2.x);
+      if (hOverlap > 0 && y1 == null && y2 == null) {
+        const x = Math.max(R1.x, R2.x) + hOverlap / 2;
+        if (R2.y > R1.y) { p0 = [x, R1.y + R1.h]; n0 = [0, 1]; p3 = [x, R2.y]; n3 = [0, -1]; }
+        else { p0 = [x, R1.y]; n0 = [0, -1]; p3 = [x, R2.y + R2.h]; n3 = [0, 1]; }
+      } else {
+        const Y1 = y1 ?? R1.y + R1.hy, Y2 = y2 ?? R2.y + R2.hy;
+        const toRight = hOverlap > 0 ? false : R2.x + R2.w / 2 > R1.x + R1.w / 2;
+        if (hOverlap > 0) { p0 = [R1.x, Y1]; n0 = [-1, 0]; p3 = [R2.x, Y2]; n3 = [-1, 0]; }
+        else if (toRight) { p0 = [R1.x + R1.w, Y1]; n0 = [1, 0]; p3 = [R2.x, Y2]; n3 = [-1, 0]; }
+        else { p0 = [R1.x, Y1]; n0 = [-1, 0]; p3 = [R2.x + R2.w, Y2]; n3 = [1, 0]; }
+      }
+      const dist = Math.hypot(p3[0] - p0[0], p3[1] - p0[1]);
+      const k = clamp(dist * 0.42, 40, 260);
+      const c1 = [p0[0] + n0[0] * k, p0[1] + n0[1] * k] as const;
+      const c2 = [p3[0] + n3[0] * k, p3[1] + n3[1] * k] as const;
+      const f = (v: number) => v.toFixed(1);
+      const d = `M${f(p0[0])} ${f(p0[1])} C${f(c1[0])} ${f(c1[1])} ${f(c2[0])} ${f(c2[1])} ${f(p3[0])} ${f(p3[1])}`;
+      const ang = Math.atan2(-n3[1], -n3[0]) * 180 / Math.PI;
+      const mid = [(p0[0] + 3 * c1[0] + 3 * c2[0] + p3[0]) / 8, (p0[1] + 3 * c1[1] + 3 * c2[1] + p3[1]) / 8] as const;
+      const hot = curId !== "overview" && (a.from.card === curId || a.to.card === curId);
+      out.push({
+        id: a.id, d,
+        cls: `ak-${ARROW_CLS[a.kind]}${hot ? " hot" : ""}${curId === "overview" ? " calm" : ""}`,
+        ht: `translate(${f(p3[0])}px, ${f(p3[1])}px) rotate(${ang.toFixed(1)}deg) scale(var(--sw, 1))`,
+        dt: `translate(${f(p0[0])}px, ${f(p0[1])}px) scale(var(--sw, 1))`,
+        dotCls: y1 != null ? "" : "nodot",
+        lx: f(mid[0]), ly: f(mid[1]),
+        kindLabel: ARROW_LABEL[a.kind], label: a.label ?? "",
+      });
+    }
+    return out;
+  }
+
+  renderVals(): ViewProps {
+    const st = this.state;
+    const D = this.D;
+    const curId = D.order[st.cur]!;
+    const nxId = D.order[st.cur + 1];
+    const anc: Anc = {};
+    for (const a of D.arrows) {
+      const hot = curId !== "overview" && (a.from.card === curId || a.to.card === curId);
+      for (const ep of [a.from, a.to]) {
+        if (!ep.line) continue;
+        const k = `${ep.card}|${ep.path}|${ep.side ?? "new"}|${ep.line}`;
+        anc[k] = { kind: ARROW_CLS[a.kind], hot: hot || !!anc[k]?.hot };
+      }
+    }
+
+    // progress
+    let tot = 0, rev = 0, cardsTot = 0, cardsDone = 0;
+    const gstat: Record<string, { tot: number; rev: number; n: number; nd: number; adds: number; dels: number }> = {};
+    for (const g of D.groups) gstat[g.id] = { tot: 0, rev: 0, n: 0, nd: 0, adds: 0, dels: 0 };
+    for (const c of D.cards) {
+      const gs = gstat[c.group]!;
+      const done = this.cardDone(c);
+      gs.n++;
+      if (done) gs.nd++;
+      if (c.kind === "context") continue;
+      const l = this.cardLines(c);
+      tot += l.total; rev += l.rev; cardsTot++; if (done) cardsDone++;
+      gs.tot += l.total; gs.rev += l.rev;
+      for (const f of c.files) { gs.adds += f.adds; gs.dels += f.dels; }
+    }
+    const pct = tot ? Math.round(100 * rev / tot) : 0;
+    const nChanges = D.groups.filter((g) => !g.warn).length;
+    const warnGroup = D.groups.find((g) => g.warn);
+    const nUncovered = warnGroup ? gstat[warnGroup.id]!.n : 0;
+
+    const groupView = (g: ViewGroup): GroupV => {
+      const s = gstat[g.id]!;
+      return {
+        id: g.id,
+        cls: (g.warn ? "warn" : "") + (s.tot && s.rev === s.tot ? " gdone" : ""),
+        label: g.warn ? "Outside the story" : `Change ${g.n} of ${nChanges}`,
+        title: g.title, summary: g.summary,
+        progText: `${s.nd} of ${s.n} cards`,
+        pct: s.tot ? Math.round(100 * s.rev / s.tot) : 0,
+        cols: g.cols.map((ids) => ({ cards: ids.map((id) => this.cardView(this.byId[id]!, curId, nxId, anc)) })),
+      };
+    };
+    const rows = D.groupRows.map((ids) => ({ groups: ids.map((id) => groupView(this.groupById[id]!)) }));
+
+    const ovGroups = D.groups.slice().sort((a, b) => Number(a.warn) - Number(b.warn) || a.n - b.n).map((g) => {
+      const s = gstat[g.id]!;
+      const firstIdx = Math.min(...g.cols.flat().map((id) => D.order.indexOf(id)));
+      return {
+        key: g.id,
+        n: g.warn ? "!" : String(g.n), title: g.title, warn: g.warn ? "warn" : "",
+        meta: `+${s.adds} −${s.dels}  ·  ${plural(s.n, "card")}`,
+        pct: s.tot ? Math.round(100 * s.rev / s.tot) : 0,
+        prog: `${s.rev}/${s.tot}`,
+        go: () => this.go(isFinite(firstIdx) ? firstIdx : 0, 0),
+      };
+    });
+
+    const curCard = this.byId[curId];
+    const pages = this.geo ? this.pagesOf(st.cur) : 1;
+    const curDone = curCard ? this.cardDone(curCard) : false;
+    const heading = nChanges === 0 ? "No story yet" : nChanges === 1 ? "This PR is one change" : `This PR is ${nChanges} separate changes`;
+    const far = [nChanges ? plural(nChanges, "change") : "", nUncovered ? `${plural(nUncovered, "card")} not covered` : ""].filter(Boolean).join("  ·  ");
+    const banner = D.banner
+      ? { level: D.banner.level, text: D.banner.text, findings: D.banner.findings.slice(0, BANNER_MAX), more: Math.max(0, D.banner.findings.length - BANNER_MAX) }
+      : null;
+
+    return {
+      setRoot: this.setRoot, setWorld: this.setWorld, onKey: this.onKey, onFocus: this.onFocus, onBlur: this.onBlur,
+      palette: this.styles,
+      ovCls: curId === "overview" ? "cur" : nxId === "overview" ? "nx" : "",
+      prTitle: D.pr.title, prSummary: D.pr.summary, know: D.pr.context,
+      prMeta: `${plural(D.pr.files, "file")}  ·  +${D.pr.adds} −${D.pr.dels}`,
+      banner,
+      ovFarLine: far, ovHeading: heading,
+      ovGroups, rows,
+      arrows: this.arrowViews(curId),
+      pctW: pct + "%",
+      progText: `${rev} of ${tot} lines`,
+      progCards: `${cardsDone}/${cardsTot} cards`,
+      posText: `${st.cur + 1}/${D.order.length}`,
+      posTitle: curCard ? curCard.title : "Overview",
+      pageText: pages > 1 ? `part ${st.page + 1} of ${pages}` : "",
+      markLabel: curId === "overview" ? "Start reading" : curDone ? "Reviewed · next" : "Mark reviewed",
+      markCls: curDone ? "primary on" : "primary",
+      next: this.next, prev: this.prev, markCur: this.markCur, fit: this.fit, zoomIn: this.zoomIn, zoomOut: this.zoomOut,
+      zoom: st.zoom,
+      showHint: !st.focused,
+    };
+  }
+
+  override render() {
+    return <View {...this.renderVals()} />;
+  }
+}

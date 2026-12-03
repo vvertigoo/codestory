@@ -1,0 +1,146 @@
+import type { Manifest } from "./manifest.ts";
+import { type Finding, coverage, indexHunks, placementLines, placementSize } from "./refs.ts";
+import { LIMITS, type Story, StorySchema } from "./story.ts";
+
+export type { Finding } from "./refs.ts";
+
+/** Line count of a file at head, or null when the path does not exist there. */
+export type LineCount = (path: string) => number | null;
+
+export type Validation = { story: Story | null; findings: Finding[] };
+
+const pointer = (path: PropertyKey[]) => path.map((p) => "/" + String(p).replace(/~/g, "~0").replace(/\//g, "~1")).join("");
+
+export const isError = (f: Finding) => f.code.startsWith("E_");
+
+export function validateStory(input: unknown, m: Manifest, lineCount: LineCount): Validation {
+  const parsed = StorySchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      story: null,
+      findings: parsed.error.issues.map((i) => ({ code: "E_SCHEMA", pointer: pointer(i.path), message: i.message + " (see story.schema.json)" })),
+    };
+  }
+  const story = parsed.data;
+  const out: Finding[] = [];
+
+  (["base", "head", "manifest"] as const).forEach((k) => {
+    const want = k === "manifest" ? m.hash : m[k];
+    if (story.diff[k] !== want) {
+      out.push({ code: "E_STALE_DIFF", pointer: `/diff/${k}`, message: `diff.${k} is ${story.diff[k]}, but this review directory has ${want}; copy it from manifest.json` });
+    }
+  });
+
+  const seenConcern = new Set<string>();
+  story.concerns.forEach((c, i) => {
+    if (seenConcern.has(c.id)) out.push({ code: "E_DUP_ID", pointer: `/concerns/${i}/id`, message: `concern ID "${c.id}" is used twice; give each concern its own ID` });
+    seenConcern.add(c.id);
+  });
+  const nodes = new Map<string, number>();
+  story.nodes.forEach((n, i) => {
+    if (nodes.has(n.id)) out.push({ code: "E_DUP_ID", pointer: `/nodes/${i}/id`, message: `node ID "${n.id}" is used twice; give each node its own ID` });
+    else nodes.set(n.id, i);
+  });
+
+  const idx = indexHunks(m);
+  const cov = coverage(story, m, idx);
+  out.push(...cov.findings);
+  if (cov.uncovered.length) {
+    const list = cov.uncovered.map((u) => (u.range ? `${u.hunk.id} lines ${u.range[0]}-${u.range[1]}` : u.hunk.id) + ` (${u.file.path})`);
+    const shown = list.slice(0, 30).join(", ") + (list.length > 30 ? `, and ${list.length - 30} more` : "");
+    out.push({ code: "E_NOT_PLACED", pointer: "/nodes", message: `changed lines are in no node and not in unplaced: ${shown}; add them to a node, or to unplaced with a reason` });
+  }
+
+  const membership = new Map<string, number>();
+  story.concerns.forEach((c, i) => {
+    c.nodes.forEach((id, j) => {
+      const p = `/concerns/${i}/nodes/${j}`;
+      if (!nodes.has(id)) out.push({ code: "E_NODE_CONCERN", pointer: p, message: `concern "${c.id}" lists node "${id}", which does not exist` });
+      else if (membership.has(id)) out.push({ code: "E_NODE_CONCERN", pointer: p, message: `node "${id}" is listed more than once across concerns; each node belongs to exactly one concern` });
+      membership.set(id, (membership.get(id) ?? 0) + 1);
+    });
+  });
+  story.nodes.forEach((n, i) => {
+    if (!membership.has(n.id)) out.push({ code: "E_NODE_CONCERN", pointer: `/nodes/${i}`, message: `node "${n.id}" is in no concern; add it to the nodes list of exactly one concern` });
+  });
+
+  story.nodes.forEach((n, i) => {
+    const p = `/nodes/${i}`;
+    const hasHunks = !!n.hunks?.length, hasRefs = !!n.refs?.length;
+    if (n.kind === "context") {
+      if (hasHunks) out.push({ code: "E_NODE_SHAPE", pointer: `${p}/hunks`, message: `context node "${n.id}" has hunks; context nodes show unchanged code via refs only` });
+      if (!hasRefs) out.push({ code: "E_NODE_SHAPE", pointer: p, message: `context node "${n.id}" has no refs; add refs [{ file, lines }] at head` });
+      n.refs?.forEach((r, j) => {
+        const count = lineCount(r.file);
+        const [a, b] = r.lines.split("-").map(Number) as [number, number];
+        if (count === null) out.push({ code: "E_REF_RANGE", pointer: `${p}/refs/${j}/file`, message: `"${r.file}" does not exist at head` });
+        else if (a > b || b > count) out.push({ code: "E_REF_RANGE", pointer: `${p}/refs/${j}/lines`, message: `lines ${r.lines} is outside "${r.file}", which has ${count} lines at head` });
+      });
+    } else {
+      if (hasRefs) out.push({ code: "E_NODE_SHAPE", pointer: `${p}/refs`, message: `node "${n.id}" is kind ${n.kind}; only context nodes have refs. Use a separate context node` });
+      if (!hasHunks) out.push({ code: "E_NODE_SHAPE", pointer: p, message: `node "${n.id}" has no hunks; every non-context node shows changed code` });
+    }
+  });
+
+  const byNode = new Map<string, typeof cov.placements>();
+  for (const pl of cov.placements) {
+    if (!("node" in pl.owner)) continue;
+    const list = byNode.get(pl.owner.node) ?? [];
+    list.push(pl);
+    byNode.set(pl.owner.node, list);
+  }
+
+  story.nodes.forEach((n, i) => {
+    const pls = byNode.get(n.id) ?? [];
+    const size = pls.reduce((s, pl) => s + placementSize(pl), 0);
+    const splittable = pls.find((pl) => pl.hunk.kind === "add" || pl.hunk.kind === "del");
+    if (size > LIMITS.largeNode && splittable) {
+      out.push({ code: "W_NODE_LARGE", pointer: `/nodes/${i}`, message: `node "${n.id}" has ${size} changed lines; split ${splittable.hunk.id} with "lines" into nodes a reader can hold in mind` });
+    }
+  });
+
+  story.edges.forEach((e, i) => {
+    const ends = [["from", e.from], ["to", e.to]] as const;
+    for (const [k, end] of ends) {
+      const p = `/edges/${i}/${k}`;
+      const id = typeof end === "string" ? end : end.node;
+      const ni = nodes.get(id);
+      if (ni === undefined) {
+        out.push({ code: "E_EDGE_NODE", pointer: typeof end === "string" ? p : `${p}/node`, message: `edge ${k} names node "${id}", which does not exist` });
+        continue;
+      }
+      if (typeof end === "string") continue;
+      const node = story.nodes[ni]!;
+      const side = end.side ?? "new";
+      let ok = false;
+      if (node.kind === "context") {
+        ok = side === "new" && !!node.refs?.some((r) => {
+          const [a, b] = r.lines.split("-").map(Number) as [number, number];
+          return r.file === end.file && end.line >= a && end.line <= b;
+        });
+      } else {
+        ok = (byNode.get(id) ?? []).some((pl) => {
+          if (pl.file.path !== end.file) return false;
+          const r = placementLines(pl, side);
+          return !!r && end.line >= r[0] && end.line <= r[1];
+        });
+      }
+      if (!ok) {
+        const what = node.kind === "context" ? "inside its refs" : `a ${side === "new" ? "added" : "deleted"} line of its hunks`;
+        out.push({ code: "E_EDGE_ANCHOR", pointer: `${p}/line`, message: `${end.file}:${end.line} (${side}) is not ${what} in node "${id}"; anchor on a line the node shows, or drop the anchor` });
+      }
+    }
+    if (e.kind === "uses" || e.kind === "flow") {
+      const a = typeof e.from !== "string", b = typeof e.to !== "string";
+      if (a !== b) {
+        const bare = a ? "to" : "from";
+        out.push({
+          code: "W_EDGE_UNANCHORED", pointer: `/edges/${i}/${bare}`,
+          message: `${e.kind} edge is anchored on one end only; if node "${typeof e[bare] === "string" ? e[bare] : ""}" shows the definition or entry line this reaches, anchor "${bare}" there too`,
+        });
+      }
+    }
+  });
+
+  return { story, findings: out };
+}

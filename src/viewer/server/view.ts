@@ -1,0 +1,335 @@
+// View model: manifest + story + findings + review state -> ViewData. Pure apart from the Source lookups.
+
+import { type Manifest, type ManifestFile, hunkSpan } from "../../format/manifest.ts";
+import { type Coverage, type Finding, coverage, indexHunks, placementKey } from "../../format/refs.ts";
+import type { Story } from "../../format/story.ts";
+import type { Block, CardKind, FileNote, Row, ViewArrow, ViewCard, ViewData, ViewFile, ViewGroup } from "../types.ts";
+import { layoutConcern, packRows } from "./layout.ts";
+import type { FileData, Source } from "./source.ts";
+
+export const JOIN_ROWS = 6;
+export const PAD_ROWS = 3;
+const MAX_COL = 3;
+
+const UNACCOUNTED = "unaccounted";
+
+/** Owner key of a changed row, or undefined for context rows. */
+type KeyOf = (f: ManifestFile, d: FileData, i: number) => string | undefined;
+
+export function toRow(d: FileData, i: number, key: string | undefined): Row {
+  const r = d.rows[i]!;
+  const toks = r.sign === "+" ? d.newToks[r.new! - 1]! : d.oldToks[r.old! - 1]!;
+  return key ? [r.sign, r.old, r.new, toks, key] : [r.sign, r.old, r.new, toks];
+}
+
+/** Rows [s, e] of a file, with owner keys. */
+export function rowsOf(f: ManifestFile | undefined, d: FileData, s: number, e: number, keyOf: KeyOf): Row[] {
+  const out: Row[] = [];
+  for (let i = Math.max(0, s); i <= Math.min(d.rows.length - 1, e); i++) out.push(toRow(d, i, f ? keyOf(f, d, i) : undefined));
+  return out;
+}
+
+function noteOf(f: ManifestFile): FileNote | undefined {
+  if (f.flags.includes("binary")) return "binary";
+  if (f.flags.includes("submodule")) return "submodule";
+  if (f.hunks[0]?.kind !== "file") return undefined;
+  if (f.flags.includes("large")) return "large";
+  if (f.flags.includes("generated")) return "generated";
+  if (f.flags.includes("mode")) return "mode";
+  if (f.status === "renamed") return "renamed";
+  return undefined;
+}
+
+const NOTE_TEXT: Record<FileNote, string> = {
+  binary: "Binary file: content not shown",
+  submodule: "Submodule pointer changed",
+  mode: "File mode changed, content unchanged",
+  renamed: "Renamed, content unchanged",
+  generated: "Generated file",
+  large: "Large change",
+};
+
+/** Files whose rows are fetched only on unfold. */
+const lazyFile = (f: ManifestFile) => f.hunks[0]?.kind === "file" && (f.flags.includes("generated") || f.flags.includes("large"));
+/** Files shown as a one-line note instead of rows. */
+const noteOnly = (f: ManifestFile, d: FileData | undefined) => !d || !d.rows.some((r) => r.sign !== " ");
+
+/** Clusters of changed rows owned by `keys`, joined when within JOIN_ROWS and padded by PAD_ROWS. */
+export function blocksFor(f: ManifestFile, d: FileData, keys: Set<string>, keyOf: KeyOf): Block[] {
+  const runs: { s: number; e: number; key: string }[] = [];
+  d.rows.forEach((r, i) => {
+    if (r.sign === " ") return;
+    const k = keyOf(f, d, i);
+    if (!k || !keys.has(k)) return;
+    const last = runs[runs.length - 1];
+    if (last && last.key === k && last.e === i - 1) last.e = i; else runs.push({ s: i, e: i, key: k });
+  });
+  const clusters: { s: number; e: number; keys: string[] }[] = [];
+  for (const run of runs) {
+    const last = clusters[clusters.length - 1];
+    if (last && run.s - last.e - 1 <= JOIN_ROWS) {
+      last.e = Math.max(last.e, run.e);
+      if (!last.keys.includes(run.key)) last.keys.push(run.key);
+    } else clusters.push({ s: run.s, e: run.e, keys: [run.key] });
+  }
+  return clusters.map((c) => {
+    let adds = 0, dels = 0, n0 = Infinity, n1 = -Infinity, o0 = Infinity, o1 = -Infinity;
+    for (let i = c.s; i <= c.e; i++) {
+      const r = d.rows[i]!;
+      if (r.sign === " ") continue;
+      const k = keyOf(f, d, i);
+      if (!k || !c.keys.includes(k)) continue;
+      if (r.sign === "+") { adds++; n0 = Math.min(n0, r.new!); n1 = Math.max(n1, r.new!); }
+      else { dels++; o0 = Math.min(o0, r.old!); o1 = Math.max(o1, r.old!); }
+    }
+    const first = d.rows[c.s]!;
+    const label = d.spans[first.hunk]?.label
+      ?? (n0 <= n1 ? `lines ${n0}–${n1}` : `old lines ${o0}–${o1}`);
+    return { s: Math.max(0, c.s - PAD_ROWS), e: Math.min(d.rows.length - 1, c.e + PAD_ROWS), adds, dels, label, keys: c.keys };
+  });
+}
+
+function segmentsFor(f: ManifestFile | undefined, d: FileData, blocks: Block[], keyOf: KeyOf): ViewFile["segments"] {
+  const segs: ViewFile["segments"] = [];
+  let last: { s: number; e: number } | null = null;
+  const ranges: { s: number; e: number }[] = [];
+  for (const b of [...blocks].filter((b) => b.s >= 0).sort((x, y) => x.s - y.s)) {
+    if (last && b.s <= last.e + 1) last.e = Math.max(last.e, b.e);
+    else { last = { s: b.s, e: b.e }; ranges.push(last); }
+  }
+  for (const r of ranges) segs.push({ s: r.s, rows: rowsOf(f, d, r.s, r.e, keyOf) });
+  return segs;
+}
+
+/** A card's view of one changed file, restricted to the placement keys the card owns. */
+function changedFileView(f: ManifestFile, d: FileData | undefined, keys: Set<string>, keyOf: KeyOf): ViewFile {
+  const base = { path: f.path, ...(f.oldPath ? { oldPath: f.oldPath } : {}) };
+  const note = noteOf(f);
+  const own = f.hunks.filter((h) => keys.has(h.id) || [...keys].some((k) => k.startsWith(h.id + ":")));
+  if (noteOnly(f, d)) {
+    const h = f.hunks[0]!;
+    const adds = own.reduce((s, x) => s + x.adds, 0), dels = own.reduce((s, x) => s + x.dels, 0);
+    const n = note ?? "renamed";
+    const label = NOTE_TEXT[n] + (f.oldPath ? ` (from ${f.oldPath})` : "");
+    return { ...base, total: d?.rows.length ?? 0, adds, dels, note: n, blocks: [{ s: -1, e: -1, adds, dels, label, keys: [h.id] }], segments: [] };
+  }
+  const blocks = blocksFor(f, d!, keys, keyOf);
+  const adds = blocks.reduce((s, b) => s + b.adds, 0), dels = blocks.reduce((s, b) => s + b.dels, 0);
+  return {
+    ...base, total: d!.rows.length, adds, dels, ...(note ? { note } : {}), blocks,
+    segments: lazyFile(f) ? [] : segmentsFor(f, d!, blocks, keyOf),
+  };
+}
+
+export type BuildInput = {
+  manifest: Manifest;
+  story: Story | null;
+  findings: Finding[];
+  reviewed: string[];
+  src: Source;
+};
+
+const fileAdds = (f: ManifestFile) => f.hunks.reduce((s, h) => s + h.adds, 0);
+const fileDels = (f: ManifestFile) => f.hunks.reduce((s, h) => s + h.dels, 0);
+
+/** Key function for a story: rows belong to the placement covering them, or to an uncovered key. */
+function storyKeyOf(cov: Coverage): KeyOf {
+  const unc = new Map<string, Coverage["uncovered"]>();
+  for (const u of cov.uncovered) (unc.get(u.hunk.id) ?? unc.set(u.hunk.id, []).get(u.hunk.id)!).push(u);
+  return (_f, d, i) => {
+    const r = d.rows[i]!;
+    if (r.sign === " ") return undefined;
+    const h = d.spanHunk[r.hunk]!;
+    const sp = hunkSpan(h);
+    const line = sp ? (sp.side === "new" ? r.new : r.old) : null;
+    const unit = sp && line !== null ? line - sp.start : 0;
+    const o = cov.owners.get(h.id)?.[unit] ?? -1;
+    if (o >= 0) return cov.placements[o]!.key;
+    const u = unc.get(h.id)?.find((x) => !x.range || (line !== null && line >= x.range[0] && line <= x.range[1]));
+    return u?.key ?? h.id;
+  };
+}
+
+const plainKeyOf: KeyOf = (_f, d, i) => {
+  const r = d.rows[i]!;
+  return r.sign === " " ? undefined : d.spanHunk[r.hunk]!.id;
+};
+
+function cardTotals(files: ViewFile[]) {
+  return { adds: files.reduce((s, f) => s + f.adds, 0), dels: files.reduce((s, f) => s + f.dels, 0) };
+}
+
+const allLazy = (files: ManifestFile[]) => files.length > 0 && files.every((f) => f.flags.includes("generated") || f.flags.includes("large"));
+
+/** Columns of at most MAX_COL cards, in order. */
+const chunk = (ids: string[]) => {
+  const cols: string[][] = [];
+  for (let i = 0; i < ids.length; i += MAX_COL) cols.push(ids.slice(i, i + MAX_COL));
+  return cols;
+};
+
+export function buildView({ manifest: m, story, findings, reviewed, src }: BuildInput): ViewData {
+  const errors = findings.filter((f) => f.code.startsWith("E_"));
+  const storyMode = !!story && errors.every((f) => f.code === "E_NOT_PLACED");
+  const fmt = (f: Finding) => `${f.code} ${f.pointer || "/"}: ${f.message}`;
+
+  const cards: ViewCard[] = [];
+  const groups: ViewGroup[] = [];
+  const arrows: ViewArrow[] = [];
+  const order: string[] = ["overview"];
+  let banner: ViewData["banner"];
+
+  const uncoveredCard = (id: string, f: ManifestFile, keys: Set<string>, keyOf: KeyOf, why: string): ViewCard => {
+    const vf = changedFileView(f, src.file(f.path), keys, keyOf);
+    return {
+      id, group: UNACCOUNTED, kind: "uncovered", title: f.path, why, attention: [],
+      folded: allLazy([f]), markKeys: vf.blocks.flatMap((b) => b.keys), files: [vf],
+    };
+  };
+
+  if (!storyMode) {
+    if (story || findings.length) {
+      banner = { level: "error", text: "story.json has errors, so the plain diff is shown. Fix the story and reload.", findings: findings.map(fmt) };
+    }
+    const ids: string[] = [];
+    m.files.forEach((f, i) => {
+      const id = `f:${i}`;
+      cards.push(uncoveredCard(id, f, new Set(f.hunks.map((h) => h.id)), plainKeyOf, ""));
+      ids.push(id);
+    });
+    groups.push({
+      id: UNACCOUNTED, n: 0, warn: true,
+      title: story || findings.length ? "Plain diff (story has errors)" : "Plain diff (no story yet)",
+      summary: "Every changed file, one card each, in path order.",
+      cols: chunk(ids),
+    });
+    order.push(...ids);
+  } else {
+    const s = story!;
+    const cov = coverage(s, m, indexHunks(m));
+    const keyOf = storyKeyOf(cov);
+    if (findings.length) {
+      banner = {
+        level: "warn",
+        text: errors.length ? "The story does not place every changed line; the rest is under “Not covered by the story”." : "The story has warnings.",
+        findings: findings.map(fmt),
+      };
+    }
+    const byOwner = new Map<string, Coverage["placements"]>();
+    for (const p of cov.placements) {
+      const k = "node" in p.owner ? `n:${p.owner.node}` : `u:${p.owner.unplaced}`;
+      (byOwner.get(k) ?? byOwner.set(k, []).get(k)!).push(p);
+    }
+    const filesOf = (pls: Coverage["placements"]) => {
+      const keys = new Set(pls.map((p) => p.key));
+      const files = m.files.filter((f) => pls.some((p) => p.file === f));
+      return { keys, files, views: files.map((f) => changedFileView(f, src.file(f.path), keys, keyOf)) };
+    };
+
+    const nodeById = new Map(s.nodes.map((n) => [n.id, n]));
+    const concernOf = new Map<string, string>();
+    s.concerns.forEach((c) => c.nodes.forEach((n) => concernOf.set(n, c.id)));
+    const endNode = (e: (typeof s.edges)[number]["from"]) => (typeof e === "string" ? e : e.node);
+
+    s.concerns.forEach((c, ci) => {
+      for (const id of c.nodes) {
+        const n = nodeById.get(id)!;
+        if (n.kind === "context") {
+          const files: ViewFile[] = [];
+          for (const ref of n.refs ?? []) {
+            const d = src.head(ref.file);
+            if (!d) continue;
+            const [a, b] = ref.lines.split("-").map(Number) as [number, number];
+            let s0 = -1, e0 = -1;
+            d.rows.forEach((r, i) => {
+              if (r.new !== null && r.new >= a && r.new <= b) { if (s0 < 0) s0 = i; e0 = i; }
+            });
+            if (s0 < 0) continue;
+            const block: Block = { s: s0, e: e0, adds: 0, dels: 0, label: `lines ${a}–${b}`, keys: [] };
+            const mf = m.files.find((f) => f.path === ref.file);
+            let vf = files.find((f) => f.path === ref.file);
+            if (!vf) { vf = { path: ref.file, total: d.rows.length, adds: 0, dels: 0, blocks: [], segments: [] }; files.push(vf); }
+            vf.blocks.push(block);
+            vf.segments = segmentsFor(mf, d, vf.blocks, keyOf);
+          }
+          cards.push({ id: n.id, group: c.id, kind: "context", title: n.title, why: n.why, attention: n.attention ?? [], folded: false, markKeys: [`ctx:${n.id}`], files });
+        } else {
+          const { keys, files, views } = filesOf(byOwner.get(`n:${n.id}`) ?? []);
+          cards.push({
+            id: n.id, group: c.id, kind: n.kind, title: n.title, why: n.why, attention: n.attention ?? [],
+            folded: n.kind === "mechanical" || allLazy(files), markKeys: [...keys], files: views,
+          });
+        }
+        order.push(id);
+      }
+      const intra = s.edges
+        .map((e) => [endNode(e.from), endNode(e.to)] as [string, string])
+        .filter(([a, b]) => concernOf.get(a) === c.id && concernOf.get(b) === c.id);
+      groups.push({ id: c.id, n: ci + 1, warn: false, title: c.title, summary: c.summary, cols: layoutConcern(c.nodes, intra) });
+    });
+
+    s.edges.forEach((e, i) => {
+      const end = (x: typeof e.from) => typeof x === "string"
+        ? { card: x }
+        : { card: x.node, path: x.file, line: x.line, side: x.side ?? "new" as const };
+      arrows.push({ id: `e${i}`, kind: e.kind, ...(e.label ? { label: e.label } : {}), from: end(e.from), to: end(e.to) });
+    });
+
+    const unIds: string[] = [];
+    s.unplaced?.forEach((u, i) => {
+      const { keys, files, views } = filesOf(byOwner.get(`u:${i}`) ?? []);
+      if (!files.length) return;
+      const id = `x:${i}`;
+      const title = files.map((f) => f.path).join(", ");
+      cards.push({
+        id, group: UNACCOUNTED, kind: "uncovered", title: title.length > 80 ? title.slice(0, 79) + "…" : title,
+        why: u.reason, attention: [], folded: allLazy(files), markKeys: [...keys], files: views,
+      });
+      unIds.push(id);
+    });
+    for (const f of m.files) {
+      const keys = new Set(cov.uncovered.filter((u) => u.file === f).map((u) => u.key));
+      if (!keys.size) continue;
+      const id = `u:${f.path}`;
+      cards.push(uncoveredCard(id, f, keys, keyOf, "No card in the story explains these changed lines."));
+      unIds.push(id);
+    }
+    if (unIds.length) {
+      groups.push({
+        id: UNACCOUNTED, n: 0, warn: true, title: "Not covered by the story",
+        summary: "Changed in this PR but explained by no card. Listed so nothing is hidden.", cols: chunk(unIds),
+      });
+      order.push(...unIds);
+    }
+  }
+
+  const adds = m.files.reduce((s, f) => s + fileAdds(f), 0), dels = m.files.reduce((s, f) => s + fileDels(f), 0);
+  const ov = storyMode ? story!.overview : null;
+  return {
+    pr: {
+      title: ov?.title ?? `${m.base.slice(0, 10)}..${m.head.slice(0, 10)}`,
+      summary: ov?.summary ?? "",
+      context: ov?.context ?? [],
+      base: m.base, head: m.head, files: m.files.length, adds, dels,
+    },
+    ...(banner ? { banner } : {}),
+    palette: src.hl.palette,
+    groups,
+    groupRows: packRows(groups),
+    order,
+    cards,
+    arrows,
+    reviewed,
+  };
+}
+
+/** Rows of a file for `/api/rows`, keyed the same way as in buildView. */
+export function fileRowsFor(input: Omit<BuildInput, "reviewed">, path: string, from: number, to: number): Row[] | null {
+  const { manifest: m, story, findings, src } = input;
+  const f = m.files.find((x) => x.path === path);
+  const d = f ? src.file(path) : src.head(path);
+  if (!d) return null;
+  const storyMode = !!story && findings.every((x) => !x.code.startsWith("E_") || x.code === "E_NOT_PLACED");
+  const keyOf = storyMode ? storyKeyOf(coverage(story!, m)) : plainKeyOf;
+  return rowsOf(f, d, from, to, keyOf);
+}

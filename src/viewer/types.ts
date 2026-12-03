@@ -1,0 +1,35 @@
+// Data the server sends to the client.
+
+/** [palette index, text]; index -1 marks a whitespace run. */
+export type Tok = [color: number, text: string];
+/** key = placement key that owns a changed row. */
+export type Row = [sign: " " | "+" | "-", oldNo: number | null, newNo: number | null, toks: Tok[], key?: string];
+export type Block = { s: number; e: number; adds: number; dels: number; label: string; keys: string[] };
+export type FileNote = "binary" | "generated" | "large" | "mode" | "renamed" | "submodule";
+export type ViewFile = {
+  path: string; oldPath?: string; total: number; adds: number; dels: number;
+  note?: FileNote;
+  blocks: Block[];
+  segments: { s: number; rows: Row[] }[];
+};
+export type CardKind = "logic" | "interface" | "data" | "test" | "config" | "docs" | "mechanical" | "context" | "uncovered";
+export type ViewCard = {
+  id: string; group: string; kind: CardKind; title: string; why: string; attention: string[];
+  folded: boolean; markKeys: string[]; files: ViewFile[];
+};
+export type ViewGroup = { id: string; n: number; warn: boolean; title: string; summary: string; cols: string[][] };
+export type ArrowKind = "flow" | "uses" | "tests" | "configures" | "related";
+export type End = { card: string; path?: string; line?: number; side?: "old" | "new" };
+export type ViewArrow = { id: string; kind: ArrowKind; label?: string; from: End; to: End };
+export type ViewData = {
+  pr: { title: string; summary: string; context: string[]; base: string; head: string; files: number; adds: number; dels: number };
+  banner?: { level: "warn" | "error"; text: string; findings: string[] };
+  /** Token styles: CSS colour, plus italic where the theme asks for it. */
+  palette: { color: string; italic?: true }[];
+  groups: ViewGroup[];
+  groupRows: string[][];
+  order: string[];
+  cards: ViewCard[];
+  arrows: ViewArrow[];
+  reviewed: string[];
+};
