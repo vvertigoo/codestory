@@ -337,6 +337,9 @@ kbd{display:inline-block;min-width:18px;padding:1px 5px;border:1px solid var(--b
 .rvfh{margin:0 0 6px;font-size:12px;font-weight:600;color:var(--muted)}
 /* attention: checked */
 .attx{flex:1 1 auto;min-width:0}
+/* attention under its line: card width, between the code rows, in the face of the prose */
+.code .attn{margin:0;border-radius:0;border-width:1px 0;font:400 13.5px/1.45 Inter,system-ui,sans-serif;overflow-wrap:anywhere}
+.aloc{font:12px/1 'JetBrains Mono',ui-monospace,monospace;opacity:.85}
 .achk{flex:none;margin:-4px -4px -4px 0}
 .achk svg{width:13px;height:13px}
 .achk .box{width:12px;height:12px;border:1.5px solid var(--faint);border-radius:3px;box-sizing:border-box}

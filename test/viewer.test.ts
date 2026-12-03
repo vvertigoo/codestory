@@ -153,6 +153,29 @@ describe("view", () => {
     expect(b).toEqual(a);
   });
 
+  test("an anchored attention item gets the row of its line; a string item has none", async () => {
+    const { v, src } = await view(story, [], report);
+    const lim = v.cards.find((c) => c.id === "limiter")!;
+    const a = lim.attention[0]!;
+    const p1 = lim.notes.find((n) => n.priority === 1)!;
+    expect([a.path, a.side, a.line, a.row]).toEqual(["src/auth/rate-limiter.ts", "new", 61, p1.row]);
+    expect(src.file(a.path!)!.rows[a.row!]!.new).toBe(61);
+    expect((await view(story, [], report)).v.cards.find((c) => c.id === "limiter")!.attention[0]!.key).toBe(a.key);
+    const plain = structuredClone(story);
+    plain.nodes.find((n) => n.id === "limiter")!.attention = [a.text];
+    plain.nodes.find((n) => n.id === "session")!.attention = [{ text: "x", file: "src/auth/session.ts", line: 40 }];
+    const w = (await view(plain, [], report)).v;
+    const s0 = w.cards.find((c) => c.id === "limiter")!.attention[0]!;
+    expect(s0.key).not.toBe(a.key);
+    expect([s0.path, s0.row]).toEqual([undefined, undefined]);
+    const ctx = w.cards.find((c) => c.id === "session")!;
+    const b = ctx.files[0]!.blocks[0]!;
+    expect(ctx.attention[0]!.row).toBeGreaterThanOrEqual(b.s);
+    expect(ctx.attention[0]!.row).toBeLessThanOrEqual(b.e);
+    const snap = buildSnapshot({ manifest: rev.manifest, story, findings: [], report, src });
+    expect(snap.view.cards.find((c) => c.id === "limiter")!.attention).toEqual([a]);
+  });
+
   test("a reader's note on a changed line is on the one card that shows it, in story and plain modes", async () => {
     const { src } = await view(story);
     const path = "src/auth/login.ts";
@@ -321,6 +344,24 @@ describe("server", () => {
       expect(v.decisions).toEqual({ k1: "agree" });
       expect(v.checked).toEqual(["a1"]);
     } finally { s.stop(); }
+  });
+
+  test("an anchored attention item stays checked after a restart", async () => {
+    const m = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")) as { hash: string };
+    writeFileSync(join(dir, "story.json"), fillStory(demoStoryTemplate(), { base: r.base, head: r.head, manifest: m.hash }));
+    let s = await startServer(dir, 0);
+    let key = "";
+    try {
+      const v = (await (await fetch(`${s.url}api/view`)).json()) as ViewData;
+      const a = v.cards.find((c) => c.id === "limiter")!.attention[0]!;
+      expect(a.line).toBe(61);
+      key = a.key;
+      expect((await fetch(`${s.url}api/state`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ checked: { [key]: true } }) })).ok).toBe(true);
+    } finally { s.stop(); }
+    s = await startServer(dir, 0);
+    try {
+      expect(((await (await fetch(`${s.url}api/view`)).json()) as ViewData).checked).toContain(key);
+    } finally { s.stop(); rmSync(join(dir, "story.json")); }
   });
 
   test("rows endpoint serves an inclusive range", async () => {

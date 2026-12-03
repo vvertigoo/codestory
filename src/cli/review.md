@@ -99,9 +99,9 @@ Style, naming, documentation, and nits are not correctness issues. Leave them ou
 **Findings.** One finding per defect.
 
 - `title`: what to fix, imperative, at most 80 characters: "Handle a null response from the API".
-- `body`: one paragraph of at most 600 characters: the bug, what triggers it, what happens then. Neutral tone. Text is plain; `backticks` render as code. No code blocks and no replacement code: the viewer shows code only from git.
+- `body`: one paragraph of at most 600 characters, in this order: first sentence, what goes wrong, for whom, and when; then the mechanism (the code that does it); then, for `reproduced`, the command and what it showed. The reader decides from the first sentence whether the finding matters. Neutral tone. Text is plain; `backticks` render as code. No code blocks and no replacement code: the viewer shows code only from git.
 - `priority`: 0 to 3, from the table.
-- `basis`: `"reproduced"` when a command you ran showed the defect; the body then names the command and what it printed or returned. `"traced"` when you established it by reading the code path. Never write `reproduced` for something you only read.
+- `basis`: `"reproduced"` when a command you ran showed the defect; the body then names the command and what it printed or returned, last. `"traced"` when you established it by reading the code path. Never write `reproduced` for something you only read.
 - `file` and `lines`: where the reader should look. `file` is a changed file, path as in `manifest.json`. `lines` is `"start-end"` in head line numbers, at most 10 lines, and must include at least one added line of that file. To anchor on deleted code, use base line numbers and add `"side": "old"`. A defect in code the patch did not touch is anchored at the changed line that triggers it. Leave `lines` out only when the finding is about the file as a whole; for binary, generated, large, renamed-only, and mode-only files that is the only form allowed.
 
 **Verdict.** `"incorrect"` when at least one finding has priority 0 or 1, otherwise `"correct"`. Findings of priority 2 and 3 never make a change incorrect. `summary` gives the reason in one to three sentences, at most 400 characters: what is wrong, or what you verified to conclude that nothing is.
@@ -127,11 +127,11 @@ A small complete review of a different diff, to show the shape:
   ],
   "findings": [
     { "title": "Pass the retry delay in milliseconds",
-      "body": "`nextDelay()` returns seconds, and `enqueue()` takes `delayMs`. A delivery that fails is retried after 2, 4, 8 ms instead of seconds, so all 5 attempts are spent within a second of an outage. Shown by a throwaway test in `backoff.test.ts`: the job enqueued after the first failure has `delayMs` 2.",
+      "body": "Every retry of a failed delivery fires within milliseconds, so all 5 attempts are spent within a second of an outage. `nextDelay()` returns seconds and `enqueue()` takes `delayMs`. Shown by a throwaway test in `backoff.test.ts`: the job enqueued after the first failure has `delayMs` 2.",
       "priority": 1, "basis": "reproduced",
       "file": "src/jobs/deliver.ts", "lines": "42-44" },
     { "title": "Stop retrying deliveries to deleted webhooks",
-      "body": "`deliver()` re-queues on any error. `loadWebhook()` throws `NotFound` for a webhook deleted between attempts, and that error is retried 5 times like a network failure. The removed early return used to cover this case.",
+      "body": "A webhook deleted between attempts is still retried 5 times, like a network failure, wasting the worker's slots. `deliver()` re-queues on any error, and `loadWebhook()` throws `NotFound` for the deleted webhook; the removed early return used to cover this case.",
       "priority": 2, "basis": "traced",
       "file": "src/jobs/deliver.ts", "lines": "18-21", "side": "old" }
   ]

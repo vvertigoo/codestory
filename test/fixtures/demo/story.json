@@ -57,7 +57,7 @@
     {
       "id": "limiter", "kind": "logic", "title": "Sliding-window limiter",
       "why": "Counts failed logins per client in a Redis sorted set and answers “may this client try again?”.",
-      "attention": ["Window boundary is inclusive, check the comparison at line 61."],
+      "attention": [{ "text": "Check whether a failure exactly one window old should still count.", "file": "src/auth/rate-limiter.ts", "line": 61 }],
       "hunks": ["H22"]
     },
     {

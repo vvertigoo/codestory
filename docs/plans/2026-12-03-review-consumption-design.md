@@ -1,7 +1,7 @@
 # Review consumption design
 
 Date: 2026-12-03
-Status: accepted 2026-12-03; slice 1 planned in `docs/plans/2026-12-03-review-consumption-slice1-plan.md`; slice 2 planned in `docs/plans/2026-12-03-review-consumption-slice2-plan.md`
+Status: accepted 2026-12-03; slice 1 planned in `docs/plans/2026-12-03-review-consumption-slice1-plan.md`; slice 2 planned in `docs/plans/2026-12-03-review-consumption-slice2-plan.md`; slice 3 planned in `docs/plans/2026-12-03-review-consumption-slice3-plan.md`
 Amends: `2026-12-03-codestory-design.md` (Non-Goals, review state, viewer), `2026-12-03-story-steps-design.md` (overview card), `2026-12-03-review-findings-design.md` (Non-Goals, overview block, folding)
 
 ## Problem

@@ -4,9 +4,9 @@ import { type Manifest, type ManifestFile, hunkSpan } from "../../format/manifes
 import { type Coverage, type Finding, coverage, indexHunks, placementKey } from "../../format/refs.ts";
 import type { Report } from "../../format/report.ts";
 import type { ReportLoad } from "../../format/review.ts";
-import type { Story } from "../../format/story.ts";
+import type { Attention, Story } from "../../format/story.ts";
 import { createHash } from "node:crypto";
-import type { Block, CardKind, FileNote, Row, Snapshot, Tok, ViewArrow, ViewCard, ViewCheck, ViewCol, ViewData, ViewFile, ViewGroup, ViewNote, ViewReview, State } from "../types.ts";
+import type { Block, CardKind, FileNote, Row, Snapshot, Tok, ViewArrow, ViewCard, ViewCheck, ViewCol, ViewData, ViewFile, ViewGroup, ViewNote, ViewReview, State, ViewAttention } from "../types.ts";
 import type { Span } from "./intraline.ts";
 import { packRows } from "./layout.ts";
 import type { FileData, Source } from "./source.ts";
@@ -22,8 +22,22 @@ export function stableKey(parts: string[]): string {
   return createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 16);
 }
 
-/** Attention items as the card shows them. Until they can be anchored, an item is keyed by its text alone. */
-const attentionOf = (items: string[] | undefined) => (items ?? []).map((text) => ({ key: stableKey(["", "", "", text]), text }));
+/**
+ * Attention items as the card shows them. A string is keyed by its text alone; an anchored item by its line and text,
+ * and gets the row of its line: in the head file for a context card, else the `+` (new) or `-` (old) row.
+ */
+function attentionOf(items: Attention[] | undefined, rows: (path: string) => FileData | undefined, context: boolean): ViewAttention[] {
+  return (items ?? []).map((a) => {
+    if (typeof a === "string") return { key: stableKey(["", "", "", a]), text: a };
+    const side = a.side ?? "new";
+    const out: ViewAttention = { key: stableKey([a.file, side, String(a.line), a.text]), text: a.text, path: a.file, side, line: a.line };
+    const d = rows(a.file);
+    const sign = side === "new" ? "+" : "-";
+    const row = d ? d.rows.findIndex((r) => (context || r.sign === sign) && r[side] === a.line) : -1;
+    if (row >= 0) out.row = row;
+    return out;
+  });
+}
 
 /** Owner key of a changed row, or undefined for context rows. */
 type KeyOf = (f: ManifestFile, d: FileData, i: number) => string | undefined;
@@ -378,11 +392,11 @@ export function buildView({ manifest: m, story, findings, report, state, src }: 
             vf.blocks.push(block);
             vf.segments = segmentsFor(mf, d, vf.blocks, keyOf);
           }
-          cards.push({ id: n.id, group: c.id, kind: "context", title: n.title, why: n.why, attention: attentionOf(n.attention), folded: false, markKeys: [`ctx:${n.id}`], files, notes: [], reader: [] });
+          cards.push({ id: n.id, group: c.id, kind: "context", title: n.title, why: n.why, attention: attentionOf(n.attention, (p) => src.head(p), true), folded: false, markKeys: [`ctx:${n.id}`], files, notes: [], reader: [] });
         } else {
           const { keys, files, views } = filesOf(byOwner.get(`n:${n.id}`) ?? []);
           cards.push({
-            id: n.id, group: c.id, kind: n.kind, title: n.title, why: n.why, attention: attentionOf(n.attention),
+            id: n.id, group: c.id, kind: n.kind, title: n.title, why: n.why, attention: attentionOf(n.attention, (p) => src.file(p), false),
             folded: n.kind === "mechanical" || allLazy(files), markKeys: [...keys], files: views, notes: [], reader: [],
           });
         }

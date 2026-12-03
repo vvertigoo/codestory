@@ -50,6 +50,8 @@ Anchor both ends of an edge wherever the lines exist: the call site on one end, 
 
 **Prose.** Say why the code exists, how the steps connect, and what to watch; never what the code does: the reviewer is looking at the code. Limits (also in the schema): titles 80 characters; `overview.summary` 400; `overview.context` at most 4 items of 200; concern `summary` and node `why` 240; step `title` 60 and step `text` 280; `attention` at most 2 items of 200; edge `label` 60. `overview.context` is what a reader new to this codebase must know first. `attention` is for the few places a reviewer should look hard. Text is plain; `backticks` render as code. Copy `diff` exactly as below.
 
+**Attention.** An `attention` item is a string, or `{ "text", "file", "line" }` (add `"side": "old"` for a deleted line). Anchor it whenever it is about a line, by the same rule as an edge anchor: a changed line of that node (or inside a context node's refs). Write what to check, not a conclusion. Never put a line number in the text: the anchor carries it.
+
 ## Example
 
 A small complete story for a different diff, to show the shape:
@@ -83,7 +85,7 @@ A small complete story for a different diff, to show the shape:
       "refs": [{ "file": "src/jobs/queue.ts", "lines": "10-24" }] },
     { "id": "backoff", "kind": "logic", "title": "Backoff schedule",
       "why": "Decides when a failed delivery is tried again.", "hunks": ["H3"],
-      "attention": ["The cap of 5 attempts is not configurable."] },
+      "attention": [{ "text": "Check that the delay stops growing once the cap of 5 attempts is reached.", "file": "src/jobs/backoff.ts", "line": 12 }] },
     { "id": "deliver", "kind": "logic", "title": "Delivery re-queues on failure",
       "why": "Turns a dropped delivery into a scheduled retry.", "hunks": ["H1", "H2"] },
     { "id": "retry-tests", "kind": "test", "title": "Retry tests",

@@ -20,14 +20,18 @@ export type ViewFile = {
 export type CardKind = "logic" | "interface" | "data" | "test" | "config" | "docs" | "mechanical" | "context" | "uncovered";
 export type ViewCard = {
   id: string; group: string; kind: CardKind; title: string; why: string;
-  /** `key` identifies the item in `checked`. */
-  attention: { key: string; text: string }[];
+  attention: ViewAttention[];
   folded: boolean; markKeys: string[]; files: ViewFile[];
   /** Review findings shown on this card. */
   notes: ViewNote[];
   /** The reader's own notes on lines this card owns. */
   reader: ViewReaderNote[];
 };
+/**
+ * An attention item. `key` identifies it in `checked`. An anchored item has `path`, `side`, `line`; `row` is the
+ * unified row index of its line in the card's file, absent when the line is not found (drawn at the card top).
+ */
+export type ViewAttention = { key: string; text: string; path?: string; side?: "old" | "new"; line?: number; row?: number };
 /** Caption of one story step. `n` runs 1..N across the story in tour order. */
 export type ViewStep = { n: number; title: string; text: string };
 /** One canvas column. The columns of a story concern are its steps; columns outside the story have no step. */

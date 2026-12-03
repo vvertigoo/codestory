@@ -28,7 +28,7 @@ const Check = z.strictObject({
 
 const ReportFindingSchema = z.strictObject({
   title: z.string().min(1).max(REPORT_LIMITS.title).describe("Imperative: what to fix."),
-  body: z.string().min(1).max(REPORT_LIMITS.body).describe("One paragraph: the bug, what triggers it, its impact."),
+  body: z.string().min(1).max(REPORT_LIMITS.body).describe("One paragraph. First sentence: what goes wrong, for whom, and when. Then the mechanism. For \"reproduced\", the command and what it showed, last."),
   priority: z.int().min(0).max(3).describe("0 blocks release, 1 fix before or right after merge, 2 fix eventually, 3 nice to have."),
   basis: z.enum(["reproduced", "traced"])
     .describe("\"reproduced\": a command you ran showed it, and the body names the command. \"traced\": established by reading the code path."),

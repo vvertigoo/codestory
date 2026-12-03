@@ -6,7 +6,7 @@ import { buildManifest, type Manifest } from "../src/format/manifest.ts";
 import { type Report, ReportSchema } from "../src/format/report.ts";
 import { headLineCount, loadReport, loadReview, loadStory, type Review } from "../src/format/review.ts";
 import { unifiedRows } from "../src/format/rows.ts";
-import type { Story, StoryEdge, StoryNode } from "../src/format/story.ts";
+import { type Story, type StoryEdge, type StoryNode, StorySchema } from "../src/format/story.ts";
 import { validateStory } from "../src/format/validate.ts";
 import { demoRepo, demoReviewTemplate, demoStoryTemplate, edgeRepo, fillStory, git, type TempRepo } from "./helpers/repo.ts";
 
@@ -128,6 +128,55 @@ describe("validator", () => {
   ];
   for (const [code, mut] of cases) test(code, () => expect(codes(mut)).toContain(code));
 
+  describe("anchored attention", () => {
+    const at = (s: Story, id: string) => s.nodes.findIndex((n) => n.id === id);
+    const item = (s: Story) => {
+      const a = node(s, "limiter").attention![0]!;
+      if (typeof a === "string") throw new Error("expected an anchored item");
+      return a;
+    };
+    const anchorFindings = (mut: (s: Story) => void) => {
+      const s = structuredClone(base);
+      mut(s);
+      return validateStory(s, rev.manifest, headLineCount(rev)).findings.map((f) => [f.code, f.pointer]);
+    };
+
+    test("an anchored item and a string item are clean", () => {
+      expect(typeof node(base, "limiter").attention![0]).toBe("object");
+      expect(codes((s) => { node(s, "login").attention = ["Check the order of the two awaits."]; })).toEqual([]);
+    });
+
+    test("E_ATTENTION_ANCHOR on a line the node does not show", () => {
+      const ptr = (s: Story) => `/nodes/${at(s, "limiter")}/attention/0/line`;
+      const login = anchored(edge(base, "login", "limiter").from);
+      for (const mut of [
+        (s: Story) => { item(s).line = 9999; },
+        (s: Story) => { item(s).file = login.file; item(s).line = login.line; },
+        (s: Story) => { item(s).side = "old"; },
+      ]) expect(anchorFindings(mut)).toEqual([["E_ATTENTION_ANCHOR", ptr(base)]]);
+      const s = structuredClone(base);
+      item(s).line = 9999;
+      const f = validateStory(s, rev.manifest, headLineCount(rev)).findings[0]!;
+      expect(f.message).toContain("or write the item as a plain string");
+    });
+
+    test("a context node's item must be inside its refs", () => {
+      const ctx = (line: number) => (s: Story) => { node(s, "session").attention = [{ text: "x", file: "src/auth/session.ts", line }]; };
+      expect(anchorFindings(ctx(10))).toEqual([["E_ATTENTION_ANCHOR", `/nodes/${at(base, "session")}/attention/0/line`]]);
+      expect(anchorFindings(ctx(40))).toEqual([]);
+    });
+
+    test("E_SCHEMA for a malformed item", () => {
+      const file = "src/auth/rate-limiter.ts";
+      for (const a of [
+        { text: "x", line: 61 },
+        { text: "x", file, line: 61, extra: 1 },
+        { text: "x".repeat(201), file, line: 61 },
+      ]) expect(codes((s) => { node(s, "limiter").attention = [a as never]; })).toEqual(["E_SCHEMA"]);
+      expect(codes((s) => { node(s, "limiter").attention = ["a", "b", "c"]; })).toEqual(["E_SCHEMA"]);
+    });
+  });
+
   test("E_SCHEMA for broken JSON and unknown keys", () => {
     for (const text of ["{", JSON.stringify({ ...base, extra: 1 })]) {
       writeFileSync(join(rev.dir, "story.json"), text);
@@ -215,6 +264,12 @@ describe("review validator", () => {
   test("E_VERDICT for correct with a P0 or P1 finding", () => {
     expect(findings((x) => { x.verdict = "correct"; }).map((f) => [f.code, f.pointer])).toEqual([["E_VERDICT", "/verdict"]]);
     expect(codes((x) => { x.verdict = "correct"; x.findings[0]!.priority = 2; })).toEqual([]);
+  });
+
+  test("the example in PROMPT.md is a valid story", () => {
+    const md = readFileSync(join(import.meta.dir, "../src/cli/prompt.md"), "utf8");
+    const example = JSON.parse(/```json\n([\s\S]*?)```/.exec(md)![1]!) as Story;
+    expect(StorySchema.safeParse({ ...example, diff: base.diff }).success).toBe(true);
   });
 
   test("the example in REVIEW.md is a valid review", () => {

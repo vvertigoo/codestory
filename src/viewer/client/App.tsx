@@ -1,9 +1,9 @@
 // Port of the prototype's App.jsx: camera, review state, and view building, driven by ViewData.
 
 import React from "react";
-import type { ArrowKind, Block, Decision, End, Row, ViewArrow, ViewCard, ViewCheck, ViewData, ViewFile, ViewGroup, ViewNote, ViewReaderNote } from "../types.ts";
+import type { ArrowKind, Block, Decision, End, Row, ViewArrow, ViewCard, ViewCheck, ViewData, ViewFile, ViewGroup, ViewAttention, ViewNote, ViewReaderNote } from "../types.ts";
 import { fetchRows, putState } from "./api.ts";
-import View, { type ArrowV, type CardV, type EditorV, type GroupV, type NoteV, type ReviewV, type RNoteV, type RowV, type ViewProps, type WrapV } from "./View.tsx";
+import View, { type ArrowV, type AttnV, type CardV, type EditorV, type GroupV, type NoteV, type ReviewV, type RNoteV, type RowV, type ViewProps, type WrapV } from "./View.tsx";
 import { wrapupMarkdown } from "./wrapup.ts";
 import { type Bezier, bezAt, visibleSpots } from "./curve.ts";
 import { type Settings, THEMES, type Theme, applySettings, saveSettings } from "./settings.ts";
@@ -32,6 +32,7 @@ const DEC_DONE: Record<Decision, string> = { agree: "Agreed", disagree: "Disagre
 const COPY = "Copy as Markdown";
 
 const noteLoc = (n: ViewNote) => n.lines ? `${n.path}:${n.lines[0] === n.lines[1] ? n.lines[0] : `${n.lines[0]}-${n.lines[1]}`}${n.side === "old" ? " (old)" : ""}` : n.path;
+const attnLoc = (a: ViewAttention) => `${a.path}:${a.line}${a.side === "old" ? " (old)" : ""}`;
 const readerLoc = (r: ViewReaderNote) => `${r.path}:${r.line}${r.side === "old" ? " (old)" : ""}`;
 
 /** 8 characters of [a-z0-9] for a new note's id. */
@@ -335,6 +336,8 @@ export default class App extends React.Component<Props, State> {
     w.querySelectorAll<HTMLElement>("[data-note]").forEach((el) => { notes[el.getAttribute("data-note")!] = { y: pos(el).y, h: el.offsetHeight }; });
     // The reader's notes, apart from findings by their prefix.
     w.querySelectorAll<HTMLElement>("[data-rnote]").forEach((el) => { notes[`r:${el.getAttribute("data-rnote")!}`] = { y: pos(el).y, h: el.offsetHeight }; });
+    // Attention points under their line, by key.
+    w.querySelectorAll<HTMLElement>("[data-attn]").forEach((el) => { notes[`a:${el.getAttribute("data-attn")!}`] = { y: pos(el).y, h: el.offsetHeight }; });
     const heads: Record<string, number> = {};
     w.querySelectorAll<HTMLElement>("[data-step]").forEach((el) => { heads[el.getAttribute("data-step")!] = pos(el).y; });
     this.heads = heads;
@@ -648,12 +651,16 @@ export default class App extends React.Component<Props, State> {
 
   // ---------- view building ----------
   /**
-   * While a card is folded, the blocks holding one of its findings or of the reader's notes (by path), and those
-   * drawn with them: finding ids, and reader's note ids prefixed "r:". A block counts only when its rows are loaded.
+   * While a card is folded, the blocks holding one of its findings, anchored attention points, or the reader's notes
+   * (by path), and those drawn with them: finding ids, attention keys prefixed "a:", and reader's note ids prefixed "r:". A block counts only when its rows are loaded.
    */
   findingBlocks(c: ViewCard, own: OwnNote[]) {
     const blocks = new Map<string, Set<number>>(), inline = new Set<string>();
-    const items = [...c.notes.map((n) => ({ id: n.id, path: n.path, row: n.row })), ...own.map((n) => ({ id: `r:${n.id}`, path: n.path, row: n.row }))];
+    const items = [
+      ...c.notes.map((n) => ({ id: n.id, path: n.path, row: n.row })),
+      ...own.map((n) => ({ id: `r:${n.id}`, path: n.path, row: n.row })),
+      ...c.attention.flatMap((a) => (a.path !== undefined && a.row !== undefined ? [{ id: `a:${a.key}`, path: a.path, row: a.row }] : [])),
+    ];
     for (const n of items) {
       const f = n.row < 0 ? undefined : c.files.find((v) => v.path === n.path);
       const bi = f ? f.blocks.findIndex((b) => b.s <= n.row && n.row <= b.e) : -1;
@@ -670,6 +677,20 @@ export default class App extends React.Component<Props, State> {
     }
     for (const n of c.notes) if (n.row < 0 && blocks.has(n.path)) inline.add(n.id);
     return { blocks, inline };
+  }
+
+  /** An attention point; `top`: drawn at the card top, where an anchored one names its line. */
+  attnView(a: ViewAttention, top: boolean): AttnV {
+    return {
+      id: a.key, text: a.text, loc: top && a.path !== undefined ? attnLoc(a) : "",
+      on: this.state.checked.has(a.key), toggle: this.readOnly ? null : () => this.toggleChecked(a.key),
+    };
+  }
+
+  /** Moves to an attention point's block when it is drawn under its line, else to its card. */
+  goAttn(card: string, key: string) {
+    const at = this.geo?.notes[`a:${key}`];
+    this.jump(this.order.indexOf(card), 0, at ? at.y + at.h / 2 : undefined);
   }
 
   /** The editor where `ed` is open. */
@@ -693,6 +714,7 @@ export default class App extends React.Component<Props, State> {
     const notes = c.notes.filter((n) => n.path === f.path && (!inline || inline.has(n.id)));
     const ed = st.editing && st.editing.card === c.id && st.editing.path === f.path ? st.editing : null;
     const mineR = ownNotes.filter((n) => n.path === f.path && n.id !== ed?.id && (!inline || inline.has(`r:${n.id}`)));
+    const attn = c.attention.filter((a) => a.path === f.path && a.row !== undefined && (!inline || inline.has(`a:${a.key}`)));
     for (const n of notes) if (n.row < 0) rows.push({ note: this.noteView(n, cur) });
     const hh = (b: Block) => {
       const on = cardDone || this.allIn(b.keys);
@@ -754,7 +776,8 @@ export default class App extends React.Component<Props, State> {
             : null;
           rows.push({ ln: true, cls, o: o ?? "", n: shown, sg: sign === "-" ? "−" : sign === " " ? "" : sign, toks, anc: ak, add: addNote });
         }
-        // After its last line, also while that row is not loaded or not drawn on this card.
+        // After its last line, also while that row is not loaded or not drawn on this card. Attention before findings.
+        for (const a of attn) if (a.row === i) rows.push({ attn: this.attnView(a, false) });
         for (const nt of notes) if (nt.row === i) rows.push({ note: this.noteView(nt, cur) });
         for (const rn of mineR) if (rn.row === i) rows.push({ rnote: this.rnoteView(rn) });
         if (ed && ed.row === i) rows.push({ editor: this.editorView(ed) });
@@ -808,7 +831,7 @@ export default class App extends React.Component<Props, State> {
     const edAbove = st.editing && above.some((n) => n.id === st.editing!.id) ? st.editing : null;
     return {
       id: c.id, cls, kindLabel: KIND_LABEL[c.kind] ?? c.kind, title: c.title, why: c.why,
-      attn: c.attention.map((a) => ({ ...a, on: st.checked.has(a.key), toggle: this.readOnly ? null : () => this.toggleChecked(a.key) })),
+      attn: c.attention.filter((a) => a.row === undefined || (part !== null && !part.inline.has(`a:${a.key}`))).map((a) => this.attnView(a, true)),
       hasStats: !isCtx, adds, dels, isCtx,
       ctxRange: b0?.label ?? "",
       go: () => this.jump(idx, 0),
@@ -1104,7 +1127,7 @@ export default class App extends React.Component<Props, State> {
     }
     const attn = D.order.flatMap((id) => {
       const c = this.byId[id];
-      return c ? c.attention.filter((a) => !st.checked.has(a.key)).map((a) => ({ key: a.key, text: a.text, card: c.title, go: goCard(id) })) : [];
+      return c ? c.attention.filter((a) => !st.checked.has(a.key)).map((a) => ({ key: a.key, text: a.text, card: c.title, go: () => this.goAttn(id, a.key) })) : [];
     });
     const fileAt = (n: OwnNote) => this.byId[n.card]!.files.findIndex((f) => f.path === n.path);
     const own = st.own.slice().sort((a, b) => pos.get(a.card)! - pos.get(b.card)! || fileAt(a) - fileAt(b) || a.row - b.row);

@@ -1,11 +1,13 @@
 import type { Manifest } from "./manifest.ts";
-import { type Finding, coverage, indexHunks, placementLines, placementSize } from "./refs.ts";
-import { LIMITS, type Story, StorySchema } from "./story.ts";
+import { type Coverage, type Finding, coverage, indexHunks, placementLines, placementSize } from "./refs.ts";
+import { LIMITS, type Story, type StoryNode, StorySchema } from "./story.ts";
 
 export type { Finding } from "./refs.ts";
 
 /** Line count of a file at head, or null when the path does not exist there. */
 export type LineCount = (path: string) => number | null;
+
+type Placement = Coverage["placements"][number];
 
 export type Validation = { story: Story | null; findings: Finding[] };
 
@@ -117,25 +119,8 @@ export function validateStory(input: unknown, m: Manifest, lineCount: LineCount)
         continue;
       }
       if (typeof end === "string") continue;
-      const node = story.nodes[ni]!;
-      const side = end.side ?? "new";
-      let ok = false;
-      if (node.kind === "context") {
-        ok = side === "new" && !!node.refs?.some((r) => {
-          const [a, b] = r.lines.split("-").map(Number) as [number, number];
-          return r.file === end.file && end.line >= a && end.line <= b;
-        });
-      } else {
-        ok = (byNode.get(id) ?? []).some((pl) => {
-          if (pl.file.path !== end.file) return false;
-          const r = placementLines(pl, side);
-          return !!r && end.line >= r[0] && end.line <= r[1];
-        });
-      }
-      if (!ok) {
-        const what = node.kind === "context" ? "inside its refs" : `a ${side === "new" ? "added" : "deleted"} line of its hunks`;
-        out.push({ code: "E_EDGE_ANCHOR", pointer: `${p}/line`, message: `${end.file}:${end.line} (${side}) is not ${what} in node "${id}"; anchor on a line the node shows, or drop the anchor` });
-      }
+      const fail = anchorFailure(story.nodes[ni]!, byNode.get(id) ?? [], end.file, end.line, end.side ?? "new");
+      if (fail) out.push({ code: "E_EDGE_ANCHOR", pointer: `${p}/line`, message: `${fail}; anchor on a line the node shows, or drop the anchor` });
     }
     if (e.kind === "uses" || e.kind === "flow") {
       const a = typeof e.from !== "string", b = typeof e.to !== "string";
@@ -149,5 +134,33 @@ export function validateStory(input: unknown, m: Manifest, lineCount: LineCount)
     }
   });
 
+  story.nodes.forEach((n, i) => {
+    n.attention?.forEach((a, j) => {
+      if (typeof a === "string") return;
+      const fail = anchorFailure(n, byNode.get(n.id) ?? [], a.file, a.line, a.side ?? "new");
+      if (fail) out.push({ code: "E_ATTENTION_ANCHOR", pointer: `/nodes/${i}/attention/${j}/line`, message: `${fail}; anchor on a line the node shows, or write the item as a plain string` });
+    });
+  });
+
   return { story, findings: out };
+}
+
+/**
+ * Whether a node shows `file:line` on `side`: a context node inside one of its refs (new side only), any other node
+ * inside the lines of one of its placements. Returns the reason it does not, or null.
+ */
+function anchorFailure(node: StoryNode, pls: Placement[], file: string, line: number, side: "old" | "new"): string | null {
+  const ok = node.kind === "context"
+    ? side === "new" && !!node.refs?.some((r) => {
+      const [a, b] = r.lines.split("-").map(Number) as [number, number];
+      return r.file === file && line >= a && line <= b;
+    })
+    : pls.some((pl) => {
+      if (pl.file.path !== file) return false;
+      const r = placementLines(pl, side);
+      return !!r && line >= r[0] && line <= r[1];
+    });
+  if (ok) return null;
+  const what = node.kind === "context" ? "inside its refs" : `${side === "new" ? "an added" : "a deleted"} line of its hunks`;
+  return `${file}:${line} (${side}) is not ${what} in node "${node.id}"`;
 }

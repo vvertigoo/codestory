@@ -39,6 +39,16 @@ const Endpoint = z.union([
   }),
 ]);
 
+const Attention = z.union([
+  z.string().min(1).max(LIMITS.attentionItem).describe("What to check, when it is not about one line."),
+  z.strictObject({
+    text: z.string().min(1).max(LIMITS.attentionItem).describe("What to check at this line. Never put the line number here: the anchor carries it."),
+    file: z.string().min(1),
+    line: z.int().min(1).describe("A changed line of the node in this file (or a line inside a context node's refs), as for an edge anchor."),
+    side: z.enum(["old", "new"]).optional().describe("\"old\" to anchor on a deleted line. Default \"new\"."),
+  }),
+]);
+
 const NodeKind = z.enum(["logic", "interface", "data", "test", "config", "docs", "mechanical", "context"]);
 
 const Node = z.strictObject({
@@ -49,8 +59,8 @@ const Node = z.strictObject({
   hunks: z.array(HunkRef).optional().describe("Changed code of this node. Required for every kind except context."),
   refs: z.array(z.strictObject({ file: z.string().min(1), lines: Range }))
     .optional().describe("Unchanged code at head shown by a context node. Only for kind \"context\"."),
-  attention: z.array(z.string().min(1).max(LIMITS.attentionItem)).max(LIMITS.attentionItems).optional()
-    .describe("What a reviewer should check here. One sentence each."),
+  attention: z.array(Attention).max(LIMITS.attentionItems).optional()
+    .describe("What a reviewer should check here. One sentence each. Anchor an item on its line ({ text, file, line }) whenever it is about a line."),
 });
 
 const EdgeBase = { from: Endpoint, to: Endpoint };
@@ -99,6 +109,7 @@ export const StorySchema = z.strictObject({
 export type Story = z.infer<typeof StorySchema>;
 export type StoryNode = Story["nodes"][number];
 export type StoryEdge = Story["edges"][number];
+export type Attention = z.infer<typeof Attention>;
 export type Endpoint = z.infer<typeof Endpoint>;
 export type HunkRefT = z.infer<typeof HunkRef>;
 

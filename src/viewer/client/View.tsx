@@ -10,6 +10,7 @@ export type RowV =
   | { gap: true; text: string; act: (() => void) | null }
   | { note: NoteV }
   | { rnote: RNoteV }
+  | { attn: AttnV }
   | { editor: EditorV };
 
 /**
@@ -21,6 +22,9 @@ export type NoteV = {
   dec: string; fold: boolean; reopen: () => void;
   decide: { label: string; on: boolean; act: () => void }[] | null;
 };
+
+/** An attention point. `id` is its key; `loc` names its line when it is anchored but drawn at the card top. `toggle` is null where nothing can be checked. */
+export type AttnV = { id: string; text: string; loc: string; on: boolean; toggle: (() => void) | null };
 
 /** One of the reader's notes. */
 export type RNoteV = { id: string; text: string; loc: string; edit: () => void; del: () => void };
@@ -53,8 +57,8 @@ export type FileV = { path: string; note: string; adds: number; dels: number; ws
 
 export type CardV = {
   id: string; cls: string; kindLabel: string; title: string; why: string;
-  /** `toggle` is null where nothing can be checked. */
-  attn: { key: string; text: string; on: boolean; toggle: (() => void) | null }[];
+  /** Attention points drawn at the card top. */
+  attn: AttnV[];
   hasStats: boolean; adds: number; dels: number; isCtx: boolean; ctxRange: string;
   /** `toggle` is null where nothing can be marked. */
   go: () => void; toggle: (() => void) | null; done: boolean; rvLabel: string; partial: string;
@@ -146,6 +150,18 @@ function Note({ n }: { n: NoteV }) {
 }
 
 /** One of the reader's notes. The text goes through Prose. */
+function Attn({ a }: { a: AttnV }) {
+  return (
+    <div className={a.on ? "attn on" : "attn"} data-attn={a.id}>
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M8 1.8l6.4 11.4H1.6z" /><path d="M8 6.3v3.2" /><path d="M8 11.6v.1" />
+      </svg>
+      <span className="attx"><b>Pay attention:</b> {a.loc && <span className="aloc">{a.loc}</span>} <Prose text={a.text} /></span>
+      {a.toggle && <button className="achk" aria-pressed={a.on} onClick={a.toggle}>{a.on ? <Check /> : <span className="box" />}Checked</button>}
+    </div>
+  );
+}
+
 function RNote({ r }: { r: RNoteV }) {
   return (
     <div className="rnote" data-rnote={r.id}>
@@ -195,6 +211,7 @@ function Editor({ e }: { e: EditorV }) {
 
 function Row({ r, palette }: { r: RowV; palette: CSSProperties[] }) {
   if ("note" in r) return <Note n={r.note} />;
+  if ("attn" in r) return <Attn a={r.attn} />;
   if ("rnote" in r) return <RNote r={r.rnote} />;
   if ("editor" in r) return <Editor key={r.editor.id} e={r.editor} />;
   if ("ln" in r) {
@@ -248,15 +265,7 @@ function Card({ c, palette }: { c: CardV; palette: CSSProperties[] }) {
         )}
       </header>
       {c.why && <p className="why"><Prose text={c.why} /></p>}
-      {c.attn.map((a, i) => (
-        <div className={a.on ? "attn on" : "attn"} key={i}>
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M8 1.8l6.4 11.4H1.6z" /><path d="M8 6.3v3.2" /><path d="M8 11.6v.1" />
-          </svg>
-          <span className="attx"><b>Pay attention:</b> <Prose text={a.text} /></span>
-          {a.toggle && <button className="achk" aria-pressed={a.on} onClick={a.toggle}>{a.on ? <Check /> : <span className="box" />}Checked</button>}
-        </div>
-      ))}
+      {c.attn.map((a) => <Attn key={a.id} a={a} />)}
       {c.notes.length > 0 && <div className="cnotes">{c.notes.map((n) => <Note key={n.id} n={n} />)}</div>}
       {(c.rnotes.length > 0 || c.editor) && (
         <div className="cnotes">
