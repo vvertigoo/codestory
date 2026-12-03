@@ -194,8 +194,8 @@ kbd{display:inline-block;min-width:18px;padding:1px 5px;border:1px solid #D0D7DE
 
 /* control strip */
 .strip{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:14px;background:rgba(255,255,255,.97);border:1px solid #D0D7DE;box-shadow:0 8px 28px rgba(31,35,40,.14);font-size:13px;color:#424A53;white-space:nowrap;z-index:10}
-.strip button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:36px;min-height:36px;padding:0 10px;border-radius:9px;border:1px solid transparent;background:transparent;font:500 13px Inter,system-ui,sans-serif;color:#1F2328;cursor:pointer}
-.strip button:hover{background:#F3F5F7}
+.strip button,.strip a{display:inline-flex;align-items:center;justify-content:center;gap:6px;box-sizing:border-box;min-width:36px;min-height:36px;padding:0 10px;border-radius:9px;border:1px solid transparent;background:transparent;font:500 13px Inter,system-ui,sans-serif;color:#1F2328;text-decoration:none;cursor:pointer}
+.strip button:hover,.strip a:hover{background:#F3F5F7}
 .strip button.primary{background:#1F2328;color:#fff}
 .strip button.primary:hover{background:#32383F}
 .strip button.primary.on{background:#1A7F37}

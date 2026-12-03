@@ -5,7 +5,7 @@ import type { Tok } from "../types.ts";
 
 export type RowV =
   | { ln: true; cls: string; o: string | number; n: string | number; sg: string; toks: Tok[]; anc: string }
-  | { hh: true; label: string; adds: number; dels: number; cls: string; btn: string; toggle: () => void }
+  | { hh: true; label: string; adds: number; dels: number; cls: string; btn: string; toggle: (() => void) | null }
   | { gap: true; text: string; act: (() => void) | null }
   | { note: NoteV };
 
@@ -26,7 +26,8 @@ export type FileV = { path: string; note: string; adds: number; dels: number; ws
 export type CardV = {
   id: string; cls: string; kindLabel: string; title: string; why: string; attn: string[];
   hasStats: boolean; adds: number; dels: number; isCtx: boolean; ctxRange: string;
-  go: () => void; toggle: () => void; done: boolean; rvLabel: string; partial: string;
+  /** `toggle` is null where nothing can be marked. */
+  go: () => void; toggle: (() => void) | null; done: boolean; rvLabel: string; partial: string;
   foldable: boolean; files: FileV[]; foldText: string; foldBtn: string; fold: () => void; farMeta: string;
   /** Findings drawn above the fold bar: all of the card's, while it is folded. */
   notes: NoteV[]; farFind: string; farFindCls: string;
@@ -55,6 +56,8 @@ export type ViewProps = {
   markLabel: string; markCls: string;
   next: () => void; prev: () => void; markCur: () => void; fit: () => void; zoomIn: () => void; zoomOut: () => void;
   zoom: number; showHint: boolean;
+  /** An exported page: no marking, no progress, no export. Inside groups it shows as null toggles and empty progress texts. */
+  readOnly: boolean;
 };
 
 /** Plain text with `backtick` spans as inline code. Never HTML. */
@@ -109,7 +112,7 @@ function Row({ r, palette }: { r: RowV; palette: CSSProperties[] }) {
       <div className={"hh " + r.cls}>
         <span className="hhl">{r.label}</span>
         <span><span className="add">+{r.adds}</span> <span className="del">−{r.dels}</span></span>
-        <button onClick={r.toggle}><span className="box" />{r.btn}</button>
+        {r.toggle && <button onClick={r.toggle}><span className="box" />{r.btn}</button>}
       </div>
     );
   }
@@ -133,10 +136,12 @@ function Card({ c, palette }: { c: CardV; palette: CSSProperties[] }) {
         {c.partial && <span className="partial">{c.partial}</span>}
         {c.hasStats && <span className="cstat"><span className="add">+{c.adds}</span> <span className="del">−{c.dels}</span></span>}
         {c.isCtx && <span className="cstat">{c.ctxRange}</span>}
-        <button className="rv" onClick={c.toggle} aria-pressed={c.done}>
-          {c.done ? <Check /> : <span className="box" />}
-          {c.rvLabel}
-        </button>
+        {c.toggle && (
+          <button className="rv" onClick={c.toggle} aria-pressed={c.done}>
+            {c.done ? <Check /> : <span className="box" />}
+            {c.rvLabel}
+          </button>
+        )}
       </header>
       {c.why && <p className="why"><Prose text={c.why} /></p>}
       {c.attn.map((a, i) => (
@@ -187,17 +192,19 @@ function Step({ s }: { s: StepV }) {
 function Group({ g, palette }: { g: GroupV; palette: CSSProperties[] }) {
   return (
     <section className={"group " + g.cls} data-group={g.id}>
-      <div className="gfar" aria-hidden="true">{g.title}<span>{g.progText} reviewed</span></div>
+      <div className="gfar" aria-hidden="true">{g.title}{g.progText && <span>{g.progText} reviewed</span>}</div>
       <header className="ghead">
         <div>
           <p className="glabel">{g.label}</p>
           <h2 className="gtitle">{g.title}</h2>
           <p className="gsum"><Prose text={g.summary} /></p>
         </div>
-        <div className="gprog">
-          <span>{g.progText} reviewed</span>
-          <div className="bar"><div style={{ width: g.pct + "%" }} /></div>
-        </div>
+        {g.progText && (
+          <div className="gprog">
+            <span>{g.progText} reviewed</span>
+            <div className="bar"><div style={{ width: g.pct + "%" }} /></div>
+          </div>
+        )}
       </header>
       <div className="gcols">
         {g.cols.map((col, ci) => (
@@ -247,7 +254,7 @@ export default function View(v: ViewProps) {
             <div className="ovfar" aria-hidden="true">
               <div className="t">{v.prTitle}</div>
               <div className="m">{v.ovFarLine}</div>
-              <div className="m">{v.prMeta}  ·  {v.progText} reviewed</div>
+              <div className="m">{v.prMeta}{!v.readOnly && <>  ·  {v.progText} reviewed</>}</div>
             </div>
             {v.banner && (
               <div className={"banner " + v.banner.level} role="alert">
@@ -267,7 +274,7 @@ export default function View(v: ViewProps) {
                 <ul>{v.know.map((k, i) => <li key={i}><Prose text={k} /></li>)}</ul>
               </div>
             )}
-            {v.review.state === "none" && (
+            {v.review.state === "none" && !v.readOnly && (
               <p className="rvnone">No review yet. To get one, give REVIEW.md from the review directory to an agent.</p>
             )}
             {v.review.state === "invalid" && (
@@ -320,7 +327,7 @@ export default function View(v: ViewProps) {
                   <button className={"ovg " + g.warn} onClick={g.go}>
                     <span className="ovn">{g.n}</span>
                     <span><span className="ovgt">{g.title}</span><span className="ovgm">{g.meta}</span></span>
-                    <span className="ovgp"><span className="bar"><span style={{ width: g.pct + "%" }} /></span>{g.prog} lines</span>
+                    {g.prog && <span className="ovgp"><span className="bar"><span style={{ width: g.pct + "%" }} /></span>{g.prog} lines</span>}
                   </button>
                   {g.steps.length > 0 && (
                     <ol className="ovsteps">
@@ -344,7 +351,7 @@ export default function View(v: ViewProps) {
               <LegendItem kind="uses" dot>starts at a line</LegendItem>
             </div>
             <div className="keys">
-              <span><kbd>→</kbd> next</span><span><kbd>←</kbd> back</span><span><kbd>R</kbd> mark reviewed</span>
+              <span><kbd>→</kbd> next</span><span><kbd>←</kbd> back</span>{!v.readOnly && <span><kbd>R</kbd> mark reviewed</span>}
               <span><kbd>F</kbd> fit all</span><span>drag to pan  ·  pinch or ⌘ scroll to zoom</span>
               <span>click an arrow to jump to its other end</span>
             </div>
@@ -367,23 +374,33 @@ export default function View(v: ViewProps) {
       {v.showHint && <div className="hint">Click the canvas to use the keyboard</div>}
 
       <div className="strip" role="toolbar" aria-label="Review controls">
-        <div className="sprog">
-          <div className="bar"><div style={{ width: v.pctW }} /></div>
-          <span>{v.progText}  ·  {v.progCards}</span>
-        </div>
-        <div className="sep" />
+        {!v.readOnly && (
+          <>
+            <div className="sprog">
+              <div className="bar"><div style={{ width: v.pctW }} /></div>
+              <span>{v.progText}  ·  {v.progCards}</span>
+            </div>
+            <div className="sep" />
+          </>
+        )}
         <button onClick={v.prev} aria-label="Previous (left arrow)"><Icon d="M10 3.5L5.5 8l4.5 4.5" /></button>
         <div className="spos">
           <b>{v.posTitle}</b>
           <span>{v.posText}{v.pageText && "  ·  " + v.pageText}</span>
         </div>
         <button onClick={v.next} aria-label="Next (right arrow)"><Icon d="M6 3.5L10.5 8 6 12.5" /></button>
-        <button className={v.markCls} onClick={v.markCur}>{v.markLabel} <kbd>R</kbd></button>
+        {!v.readOnly && <button className={v.markCls} onClick={v.markCur}>{v.markLabel} <kbd>R</kbd></button>}
         <div className="sep" />
         <button onClick={v.zoomOut} aria-label="Zoom out"><Icon d="M3.5 8h9" /></button>
         <span className="zp">{v.zoom}%</span>
         <button onClick={v.zoomIn} aria-label="Zoom in"><Icon d="M3.5 8h9M8 3.5v9" /></button>
         <button onClick={v.fit}>Fit <kbd>F</kbd></button>
+        {!v.readOnly && (
+          <>
+            <div className="sep" />
+            <a href="/api/export" download title="Download this page as one read-only HTML file to share">Export</a>
+          </>
+        )}
       </div>
     </div>
   );

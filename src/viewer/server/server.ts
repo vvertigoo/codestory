@@ -4,15 +4,18 @@ import { join } from "node:path";
 import { type ReportLoad, type Review, loadReport, loadReview, loadStory } from "../../format/review.ts";
 import type { Finding } from "../../format/refs.ts";
 import type { Story } from "../../format/story.ts";
+import { exportHtml } from "./export.ts";
 import { Source } from "./source.ts";
 import { readState, writeState } from "./state.ts";
-import { buildView, fileRowsFor } from "./view.ts";
+import { buildSnapshot, buildView, fileRowsFor } from "./view.ts";
 
 type Asset = { body: Blob; type: string };
+/** `js` and `css` are the whole client: the HTML entry builds to one script and one stylesheet with the fonts inside. */
+type Client = { files: Map<string, Asset>; js: Blob; css: Blob };
 
 /** Builds the client once per process. All routes stay behind the fetch handler's Host check. */
-let assets: Promise<Map<string, Asset>> | null = null;
-function clientAssets(): Promise<Map<string, Asset>> {
+let assets: Promise<Client> | null = null;
+function clientAssets(): Promise<Client> {
   assets ??= (async () => {
     const r = await Bun.build({
       entrypoints: [join(import.meta.dir, "../client/index.html")],
@@ -24,7 +27,7 @@ function clientAssets(): Promise<Map<string, Asset>> {
     const map = new Map<string, Asset>();
     for (const o of r.outputs) map.set(o.path.replace(/^\.\//, "/"), { body: o, type: o.type });
     map.set("/", map.get("/index.html")!);
-    return map;
+    return { files: map, js: r.outputs.find((o) => o.path.endsWith(".js"))!, css: r.outputs.find((o) => o.path.endsWith(".css"))! };
   })();
   return assets;
 }
@@ -41,7 +44,7 @@ export type Started = { url: string; port: number; stop: () => void };
 export async function startServer(dirArg: string, port = 0): Promise<Started> {
   const r: Review = loadReview(dirArg);
   const src = new Source(r.repo, r.manifest);
-  const files = await clientAssets();
+  const client = await clientAssets();
 
   /** Story, findings and review are re-read on every request, so edits to story.json and review.json show on reload. */
   async function current(): Promise<{ story: Story | null; findings: Finding[]; report: ReportLoad }> {
@@ -78,13 +81,21 @@ export async function startServer(dirArg: string, port = 0): Promise<Started> {
           const rows = fileRowsFor({ manifest: r.manifest, story, findings, src }, path, from, to);
           return rows ? json(rows) : json({ error: "unknown path" }, 404);
         }
+        if (url.pathname === "/api/export" && req.method === "GET") {
+          const { story, findings, report } = await current();
+          const snap = buildSnapshot({ manifest: r.manifest, story, findings, report, src });
+          const name = `codestory-${r.manifest.base.slice(0, 10)}-${r.manifest.head.slice(0, 10)}.html`;
+          return new Response(exportHtml(await client.js.text(), await client.css.text(), snap), {
+            headers: { "content-type": "text/html;charset=utf-8", "content-disposition": `attachment; filename="${name}"`, ...SECURITY_HEADERS },
+          });
+        }
         if (url.pathname === "/api/state" && req.method === "PUT") {
           const body = (await req.json()) as { reviewed?: unknown };
           if (!Array.isArray(body.reviewed) || !body.reviewed.every((k) => typeof k === "string")) return json({ error: "expected {reviewed: string[]}" }, 400);
           writeState(r.dir, body.reviewed as string[]);
           return json({ ok: true });
         }
-        const a = req.method === "GET" ? files.get(url.pathname) : undefined;
+        const a = req.method === "GET" ? client.files.get(url.pathname) : undefined;
         if (a) return new Response(a.body, { headers: { "content-type": a.type, ...SECURITY_HEADERS } });
         return new Response("not found", { status: 404 });
       } catch (e) {

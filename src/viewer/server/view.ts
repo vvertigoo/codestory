@@ -5,7 +5,7 @@ import { type Coverage, type Finding, coverage, indexHunks, placementKey } from 
 import type { Report } from "../../format/report.ts";
 import type { ReportLoad } from "../../format/review.ts";
 import type { Story } from "../../format/story.ts";
-import type { Block, CardKind, FileNote, Row, ViewArrow, ViewCard, ViewCol, ViewData, ViewFile, ViewGroup, ViewNote, ViewReview } from "../types.ts";
+import type { Block, CardKind, FileNote, Row, Snapshot, ViewArrow, ViewCard, ViewCol, ViewData, ViewFile, ViewGroup, ViewNote, ViewReview } from "../types.ts";
 import { packRows } from "./layout.ts";
 import type { FileData, Source } from "./source.ts";
 
@@ -389,13 +389,36 @@ export function buildView({ manifest: m, story, findings, report, reviewed, src 
   };
 }
 
-/** Rows of a file for `/api/rows`, keyed the same way as in buildView. */
-export function fileRowsFor(input: Omit<BuildInput, "reviewed" | "report">, path: string, from: number, to: number): Row[] | null {
-  const { manifest: m, story, findings, src } = input;
-  const f = m.files.find((x) => x.path === path);
-  const d = f ? src.file(path) : src.head(path);
-  if (!d) return null;
+type RowsInput = Omit<BuildInput, "reviewed" | "report">;
+
+/** Owner keys of rows outside buildView, the same as inside it. */
+function rowKeyOf({ manifest: m, story, findings }: RowsInput): KeyOf {
   const storyMode = !!story && findings.every((x) => !x.code.startsWith("E_") || x.code === "E_NOT_PLACED");
-  const keyOf = storyMode ? storyKeyOf(coverage(story!, m)) : plainKeyOf;
-  return rowsOf(f, d, from, to, keyOf);
+  return storyMode ? storyKeyOf(coverage(story!, m)) : plainKeyOf;
+}
+
+/** Rows of a file for `/api/rows`. */
+export function fileRowsFor(input: RowsInput, path: string, from: number, to: number): Row[] | null {
+  const f = input.manifest.files.find((x) => x.path === path);
+  const d = f ? input.src.file(path) : input.src.head(path);
+  if (!d) return null;
+  return rowsOf(f, d, from, to, rowKeyOf(input));
+}
+
+/** The view for an exported page: all rows travel with it, and nobody's review marks do. */
+export function buildSnapshot(input: Omit<BuildInput, "reviewed">): Snapshot {
+  const view = buildView({ ...input, reviewed: [] });
+  const keyOf = rowKeyOf(input);
+  const changed = new Map(input.manifest.files.map((f) => [f.path, f]));
+  // A Map, so that no path can collide with a property of Object.prototype.
+  const rows = new Map<string, Row[]>();
+  for (const c of view.cards) for (const vf of c.files) {
+    // The full rows hold the segments, and files shown as a note have no rows to show.
+    vf.segments = [];
+    if (rows.has(vf.path) || !vf.blocks.some((b) => b.s >= 0)) continue;
+    const f = changed.get(vf.path);
+    const d = (f ? input.src.file(vf.path) : input.src.head(vf.path))!;
+    rows.set(vf.path, rowsOf(f, d, 0, d.rows.length - 1, keyOf));
+  }
+  return { view, rows: Object.fromEntries(rows) };
 }

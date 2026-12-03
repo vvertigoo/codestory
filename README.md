@@ -41,6 +41,8 @@ The two agents do not depend on each other and can run at the same time. The rev
 
 Review progress is saved in `state.json` in the review directory.
 
+**Export** in the viewer's control strip downloads the page as one HTML file, `codestory-<base>-<head>.html`, to share with people who do not run codestory. It holds the story, the findings and the full text of every file shown, opens from disk with no network access, and is read-only: it has no review marks and no progress.
+
 ## Agent skill
 
 `skills/codestory/SKILL.md` is a skill that teaches an agent the whole flow: prepare, write the story, review, validate, open the viewer. Link it into your agent's skill directory, for example:

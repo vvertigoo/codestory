@@ -37,9 +37,13 @@ type Ext = Record<string, { up: number; down: number }>;
 type State = { cur: number; page: number; rev: Set<string>; unfold: Record<string, boolean>; ext: Ext; geo: Geo | null; zoom: number; focused: boolean; rowsVer: number };
 type Anc = Record<string, { kind: string; hot: boolean }>;
 type Curve = { a: ViewArrow; p: Bezier; ang: number; dot: boolean };
+/** `rows` is given on an exported page: every row of every file, by path. */
+type Props = { data: ViewData; rows?: Record<string, Row[]> };
 
-export default class App extends React.Component<{ data: ViewData }, State> {
+export default class App extends React.Component<Props, State> {
   D: ViewData;
+  /** An exported page: no server to fetch rows from or save review marks to, so nothing can be marked. */
+  readOnly: boolean;
   /** One style object per palette entry, shared by every token. */
   styles: React.CSSProperties[];
   byId: Record<string, ViewCard> = {};
@@ -72,9 +76,11 @@ export default class App extends React.Component<{ data: ViewData }, State> {
   lateT?: number;
   settleT?: number;
 
-  constructor(props: { data: ViewData }) {
+  constructor(props: Props) {
     super(props);
     this.D = props.data;
+    this.readOnly = !!props.rows;
+    for (const [path, rows] of Object.entries(props.rows ?? {})) this.rows.set(path, rows);
     this.styles = this.D.palette.map((p) => (p.italic ? { color: p.color, fontStyle: "italic" } : { color: p.color }));
     for (const c of this.D.cards) for (const n of c.notes) this.noteById[n.id] = { n, card: c.id };
     for (const c of this.D.cards) {
@@ -118,7 +124,7 @@ export default class App extends React.Component<{ data: ViewData }, State> {
     let handled = true;
     if (k === "ArrowRight" || k === "PageDown") this.next();
     else if (k === "ArrowLeft" || k === "PageUp") this.prev();
-    else if (k === "r" || k === "R") this.markCur();
+    else if ((k === "r" || k === "R") && !this.readOnly) this.markCur();
     else if (k === "f" || k === "F") this.fit();
     else if (k === "Home") this.go(0, 0);
     else if (k === "+" || k === "=") this.zoomBy(1.25);
@@ -412,7 +418,7 @@ export default class App extends React.Component<{ data: ViewData }, State> {
     for (const n of notes) if (n.row < 0) rows.push({ note: noteView(n) });
     const hh = (b: Block) => {
       const on = cardDone || this.allIn(b.keys);
-      rows.push({ hh: true, label: b.label, adds: b.adds, dels: b.dels, cls: on ? "on" : "", btn: on ? "Block reviewed" : "Mark block", toggle: () => this.toggleBlock(b) });
+      rows.push({ hh: true, label: b.label, adds: b.adds, dels: b.dels, cls: on ? "on" : "", btn: on ? "Block reviewed" : "Mark block", toggle: this.readOnly ? null : () => this.toggleBlock(b) });
     };
     // Files without rows (binary, submodule, mode-only, pure rename): a header per block, nothing else.
     for (const b of f.blocks) if (b.s < 0) hh(b);
@@ -509,7 +515,7 @@ export default class App extends React.Component<{ data: ViewData }, State> {
       hasStats: !isCtx, adds, dels, isCtx,
       ctxRange: b0?.label ?? "",
       go: () => this.go(idx, 0),
-      toggle: () => this.toggleCard(c),
+      toggle: this.readOnly ? null : () => this.toggleCard(c),
       done,
       rvLabel: isCtx ? (done ? "Read" : "Mark read") : done ? "Reviewed" : "Mark reviewed",
       partial,
@@ -685,7 +691,7 @@ export default class App extends React.Component<{ data: ViewData }, State> {
         cls: (g.warn ? "warn" : "") + (s.tot && s.rev === s.tot ? " gdone" : ""),
         label: g.warn ? "Outside the story" : `Change ${g.n} of ${nChanges}`,
         title: g.title, summary: g.summary,
-        progText: `${s.nd} of ${s.n} cards`,
+        progText: this.readOnly ? "" : `${s.nd} of ${s.n} cards`,
         pct: s.tot ? Math.round(100 * s.rev / s.tot) : 0,
         cols: g.cols.map((col) => ({
           step: col.step
@@ -705,7 +711,7 @@ export default class App extends React.Component<{ data: ViewData }, State> {
         n: g.warn ? "!" : String(g.n), title: g.title, warn: g.warn ? "warn" : "",
         meta: `+${s.adds} −${s.dels}  ·  ${plural(s.n, "card")}`,
         pct: s.tot ? Math.round(100 * s.rev / s.tot) : 0,
-        prog: `${s.rev}/${s.tot}`,
+        prog: this.readOnly ? "" : `${s.rev}/${s.tot}`,
         go: () => this.go(isFinite(firstIdx) ? firstIdx : 0, 0),
         steps: g.cols.flatMap((col) => (col.step
           ? [{ n: col.step.n, title: col.step.title, cls: col.step.n === curStep ? "cur" : "", go: () => this.go(D.order.indexOf(col.cards[0]!), 0) }]
@@ -757,6 +763,7 @@ export default class App extends React.Component<{ data: ViewData }, State> {
       next: this.next, prev: this.prev, markCur: this.markCur, fit: this.fit, zoomIn: this.zoomIn, zoomOut: this.zoomOut,
       zoom: st.zoom,
       showHint: !st.focused,
+      readOnly: this.readOnly,
     };
   }
 

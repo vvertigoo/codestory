@@ -54,3 +54,5 @@ export type ViewData = {
   reviewed: string[];
   review: ViewReview;
 };
+/** A view with every row of every file a card can unfold or expand to, by path: a page that needs no server. */
+export type Snapshot = { view: ViewData; rows: Record<string, Row[]> };
