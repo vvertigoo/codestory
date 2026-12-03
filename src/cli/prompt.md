@@ -1,6 +1,6 @@
 # Write a codestory for this diff
 
-You are writing `story.json`: a map of one git diff for a reviewer who does not know this codebase. A viewer lays the changed code out as cards on a canvas, connects them with your edges, and walks the reviewer through them in your order. Your goal: the reviewer understands the change with the least reading.
+You are writing `story.json`: one git diff told as a story, for a reviewer who does not know this codebase. A viewer lays the changed code out as cards on a canvas, one column per step of your story, connects the cards with your edges, and walks the reviewer through them in your order. Your goal: the reviewer understands the change as a whole, not only each piece, with the least reading.
 
 ## The diff
 
@@ -27,21 +27,28 @@ Files here:
 
 **Concerns.** A concern is a change that should have been its own commit. Most diffs have one main concern; unrelated work riding along (a rename sweep, a config bump, a dependency update) gets its own concern each. Do not force unrelated work into one concern, and do not split one change into several to look tidy. Concern order is the tour order: the main change first.
 
+**Steps.** A concern is told in steps. A step is a `title`, a `text`, and one to three nodes that are read together. The viewer shows each step as one column, left to right, with the title and text above its cards. Step order is the reading order, and so is the order of `nodes` inside a step. Every node is in exactly one step.
+
+- Write the steps first, before you cut the diff into nodes: the outline you would give a colleague in a few sentences ("first this, which needs that, and here is where it gets wired in"). Then assign the code to them.
+- Step 1 is where the change starts for the reader: the new capability, the changed behaviour, or the trigger. Each later step answers the question the previous one leaves open: what does it call, where does that value come from, who uses this. Tests come with or right after what they test. Mechanical changes and docs come last.
+- `title` names the step in a few words. Titles are what the reviewer sees when zoomed out and in the overview; read in order, they must tell the change.
+- `text` is the link between steps: what the previous step established, and what this one adds. Do not list what the code does, and do not repeat a node's `why`.
+- A main concern is usually three to seven steps. A concern with one node is one step. Do not make every node its own step unless each really is its own beat, and do not pad a step to fill it.
+
 **Nodes.** A node is one card: one logical piece a reviewer can hold in mind at once (a function and its helpers, a schema change, a test file). Node kinds: `logic`, `interface`, `data`, `test`, `config`, `docs`, `mechanical`, `context`.
 
 - Every changed line goes into exactly one node, or into `unplaced`. Reference hunks by ID: `"H17"`; part of a pure-add or pure-delete hunk: `{ "hunk": "H17", "lines": "120-180" }` (absolute line numbers, new side for `add` hunks, old side for `del` hunks; `replace` and `file` hunks cannot be split); every hunk of a file: `{ "file": "path/to/file" }`.
 - Split large added files with `lines` so no card is a wall of code (the validator warns above 150 changed lines).
 - Put renames, moves, formatting, and other changes with nothing to reason about in `mechanical` nodes: they are shown folded.
 - Whitespace and line-ending differences are not hunks: `diff.txt` shows such lines as `ctx`. A file that changed only that way is one `file` hunk marked whitespace-only. Collect those files in one `mechanical` node.
-- The order of `nodes` inside a concern is the reading order: what must be understood first comes first. Usually the thing being called before its callers, or the data shape before the code using it.
-- Add a `context` node only when the reader needs unchanged code to follow the change (the function a new call hooks into). Use them sparingly. A context node has `refs: [{ "file", "lines" }]` at head and no hunks.
+- Add a `context` node only when the reader needs unchanged code to follow the change (the function a new call hooks into), and put it in the step that needs it. Use them sparingly. A context node has `refs: [{ "file", "lines" }]` at head and no hunks.
 - Lockfiles, generated files, and vendored code go in `unplaced` with a short reason, not in nodes.
 
-**Edges.** An edge states a real relation; never invent one to make the graph look connected. Kinds: `flow` (data moves from → to at runtime), `uses` (from calls or imports to), `tests` (from verifies to), `configures` (from is config, infra, or migration that to depends on), `related` (anything else; `label` required). Edges may cross concerns.
+**Edges.** An edge states a real relation; never invent one to make the graph look connected. Kinds: `flow` (data moves from → to at runtime), `uses` (from calls or imports to), `tests` (from verifies to), `configures` (from is config, infra, or migration that to depends on), `related` (anything else; `label` required). Edges may cross steps and concerns. They do not move cards: position comes from the steps alone.
 
 Anchor both ends of an edge wherever the lines exist: the call site on one end, and on the other the definition or entry line it reaches, as `{ "node", "file", "line" }` (add `"side": "old"` for a deleted line). The anchor line must be a changed line of that node in that file (or inside a context node's refs). An end without an anchor points at the card as a whole: use that only when the relation is to the whole card, such as a test file to the unit it tests.
 
-**Prose.** Say why the code exists and what to watch, never what the code does: the reviewer is looking at the code. Limits (also in the schema): titles 80 characters; `overview.summary` 400; `overview.context` at most 4 items of 200; concern `summary` and node `why` 240; `attention` at most 2 items of 200; edge `label` 60. `overview.context` is what a reader new to this codebase must know first. `attention` is for the few places a reviewer should look hard. Text is plain; `backticks` render as code. Copy `diff` exactly as below.
+**Prose.** Say why the code exists, how the steps connect, and what to watch; never what the code does: the reviewer is looking at the code. Limits (also in the schema): titles 80 characters; `overview.summary` 400; `overview.context` at most 4 items of 200; concern `summary` and node `why` 240; step `title` 60 and step `text` 280; `attention` at most 2 items of 200; edge `label` 60. `overview.context` is what a reader new to this codebase must know first. `attention` is for the few places a reviewer should look hard. Text is plain; `backticks` render as code. Copy `diff` exactly as below.
 
 ## Example
 
@@ -49,7 +56,7 @@ A small complete story for a different diff, to show the shape:
 
 ```json
 {
-  "schema": "codestory/1",
+  "schema": "codestory/2",
   "diff": { "base": "<base sha>", "head": "<head sha>", "manifest": "sha256:<hex>" },
   "generator": { "tool": "<your tool>", "model": "<your model>" },
   "overview": {
@@ -59,8 +66,16 @@ A small complete story for a different diff, to show the shape:
   },
   "concerns": [
     { "id": "retry", "title": "Retry with backoff", "summary": "Failed deliveries are re-queued up to 5 times.",
-      "nodes": ["ctx-queue", "backoff", "deliver", "retry-tests"] },
-    { "id": "lint", "title": "Unrelated: lint fixes", "summary": "Formatting only.", "nodes": ["fmt"] }
+      "steps": [
+        { "title": "A failed delivery is queued again",
+          "text": "Until now a failed delivery was dropped. The worker puts it back on the queue every other job uses, which leaves one open question: when should it run again?",
+          "nodes": ["deliver", "ctx-queue"] },
+        { "title": "When to try again",
+          "text": "The worker asks a backoff schedule for the delay and gives up after 5 attempts. The tests pin both.",
+          "nodes": ["backoff", "retry-tests"] }
+      ] },
+    { "id": "lint", "title": "Unrelated: lint fixes", "summary": "Formatting only.",
+      "steps": [{ "title": "Formatting", "text": "Whitespace changes with nothing to review.", "nodes": ["fmt"] }] }
   ],
   "nodes": [
     { "id": "ctx-queue", "kind": "context", "title": "How jobs are queued",

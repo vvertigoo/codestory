@@ -37,6 +37,10 @@ export default class App extends React.Component<{ data: ViewData }, State> {
   styles: React.CSSProperties[];
   byId: Record<string, ViewCard> = {};
   groupById: Record<string, ViewGroup> = {};
+  /** Step number by card id, for cards inside a story step. */
+  stepOf: Record<string, number> = {};
+  /** World y of the step header above a step's first card, by that card's id. */
+  heads: Record<string, number> = {};
   /** Row cache per path, by unified row index. Rows of one path are identical in every card. */
   rows = new Map<string, (Row | undefined)[]>();
   cam = { x: 0, y: 0, s: 1 };
@@ -67,7 +71,10 @@ export default class App extends React.Component<{ data: ViewData }, State> {
       this.byId[c.id] = c;
       for (const f of c.files) for (const seg of f.segments) this.putRows(f.path, seg.s, seg.rows);
     }
-    for (const g of this.D.groups) this.groupById[g.id] = g;
+    for (const g of this.D.groups) {
+      this.groupById[g.id] = g;
+      for (const col of g.cols) if (col.step) for (const id of col.cards) this.stepOf[id] = col.step.n;
+    }
     this.state = { cur: 0, page: 0, rev: new Set(this.D.reviewed), unfold: {}, ext: {}, geo: null, zoom: 100, focused: false, rowsVer: 0 };
   }
 
@@ -223,6 +230,9 @@ export default class App extends React.Component<{ data: ViewData }, State> {
     });
     w.querySelectorAll<HTMLElement>("[data-group]").forEach((el) => { const p = pos(el); groups[el.getAttribute("data-group")!] = { x: p.x, y: p.y, w: el.offsetWidth, h: el.offsetHeight, hy: 0 }; });
     w.querySelectorAll<HTMLElement>("[data-anc]").forEach((el) => { const k = el.getAttribute("data-anc"); if (!k) return; const p = pos(el); lines[k] = { y: p.y, h: el.offsetHeight }; });
+    const heads: Record<string, number> = {};
+    w.querySelectorAll<HTMLElement>("[data-step]").forEach((el) => { heads[el.getAttribute("data-step")!] = pos(el).y; });
+    this.heads = heads;
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const r of [...Object.values(cards), ...Object.values(groups)]) { x0 = Math.min(x0, r.x); y0 = Math.min(y0, r.y); x1 = Math.max(x1, r.x + r.w); y1 = Math.max(y1, r.y + r.h); }
     if (!isFinite(x0)) return;
@@ -241,8 +251,11 @@ export default class App extends React.Component<{ data: ViewData }, State> {
   /** Camera for a card: page `page` of it, or with `at` the window that puts world y `at` mid-screen. */
   camFor(i: number, page: number, at?: number) {
     const id = this.D.order[i]!;
-    const R = this.geo?.cards[id];
+    let R = this.geo?.cards[id];
     if (!R) return null;
+    // The first card of a step is framed from its step header, so the caption is read on arrival.
+    const head = this.heads[id];
+    if (head !== undefined && head < R.y) R = { ...R, y: head, h: R.y + R.h - head };
     const avail = this.vh - TOP_M - BOT_M;
     let s = this.readS();
     if (id === "overview") s = clamp(avail / R.h, 0.5, s);
@@ -627,6 +640,7 @@ export default class App extends React.Component<{ data: ViewData }, State> {
     const warnGroup = D.groups.find((g) => g.warn);
     const nUncovered = warnGroup ? gstat[warnGroup.id]!.n : 0;
 
+    const curStep = this.stepOf[curId];
     const groupView = (g: ViewGroup): GroupV => {
       const s = gstat[g.id]!;
       return {
@@ -636,14 +650,19 @@ export default class App extends React.Component<{ data: ViewData }, State> {
         title: g.title, summary: g.summary,
         progText: `${s.nd} of ${s.n} cards`,
         pct: s.tot ? Math.round(100 * s.rev / s.tot) : 0,
-        cols: g.cols.map((ids) => ({ cards: ids.map((id) => this.cardView(this.byId[id]!, curId, nxId, anc)) })),
+        cols: g.cols.map((col) => ({
+          step: col.step
+            ? { ...col.step, first: col.cards[0]!, cls: col.step.n === curStep ? "cur" : "", go: () => this.go(D.order.indexOf(col.cards[0]!), 0) }
+            : null,
+          cards: col.cards.map((id) => this.cardView(this.byId[id]!, curId, nxId, anc)),
+        })),
       };
     };
     const rows = D.groupRows.map((ids) => ({ groups: ids.map((id) => groupView(this.groupById[id]!)) }));
 
     const ovGroups = D.groups.slice().sort((a, b) => Number(a.warn) - Number(b.warn) || a.n - b.n).map((g) => {
       const s = gstat[g.id]!;
-      const firstIdx = Math.min(...g.cols.flat().map((id) => D.order.indexOf(id)));
+      const firstIdx = Math.min(...g.cols.flatMap((col) => col.cards.map((id) => D.order.indexOf(id))));
       return {
         key: g.id,
         n: g.warn ? "!" : String(g.n), title: g.title, warn: g.warn ? "warn" : "",
@@ -651,6 +670,9 @@ export default class App extends React.Component<{ data: ViewData }, State> {
         pct: s.tot ? Math.round(100 * s.rev / s.tot) : 0,
         prog: `${s.rev}/${s.tot}`,
         go: () => this.go(isFinite(firstIdx) ? firstIdx : 0, 0),
+        steps: g.cols.flatMap((col) => (col.step
+          ? [{ n: col.step.n, title: col.step.title, cls: col.step.n === curStep ? "cur" : "", go: () => this.go(D.order.indexOf(col.cards[0]!), 0) }]
+          : [])),
       };
     });
 

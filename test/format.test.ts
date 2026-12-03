@@ -117,7 +117,7 @@ describe("validator", () => {
     ["E_LINES_ILLEGAL", (s) => { node(s, "login").hunks = ["H17", "H18", { hunk: "H19", lines: "42-43" }, "H20", "H21"]; }],
     ["E_PLACED_TWICE", (s) => { node(s, "tests").hunks!.push("H22"); }],
     ["E_NOT_PLACED", (s) => { node(s, "limiter").hunks = [{ hunk: "H22", lines: "1-10" }]; }],
-    ["E_NODE_CONCERN", (s) => { s.concerns[0]!.nodes.pop(); }],
+    ["E_NODE_CONCERN", (s) => { s.concerns[0]!.steps[0]!.nodes.pop(); }],
     ["E_NODE_SHAPE", (s) => { node(s, "limiter").refs = [{ file: "src/auth/session.ts", lines: "1-2" }]; }],
     ["E_REF_RANGE", (s) => { node(s, "session").refs![0]!.lines = "30-9999"; }],
     ["E_EDGE_NODE", (s) => { s.edges[0]!.from = "nope"; }],
@@ -133,5 +133,20 @@ describe("validator", () => {
       const s = loadStory(rev);
       expect(s.present && s.findings.map((f) => f.code)).toContain("E_SCHEMA");
     }
+  });
+
+  test("E_NODE_CONCERN for a node listed in two steps", () => {
+    expect(codes((s) => { s.concerns[1]!.steps[0]!.nodes.push("config"); })).toContain("E_NODE_CONCERN");
+  });
+
+  test("E_SCHEMA for codestory/1 concerns and for steps outside their limits", () => {
+    const muts: ((s: Story) => void)[] = [
+      (s) => { const c = s.concerns[0] as Record<string, unknown>; c.nodes = ["login"]; delete c.steps; },
+      (s) => { s.concerns[0]!.steps[0]!.nodes.push("a", "b"); },
+      (s) => { s.concerns[0]!.steps[0]!.nodes = []; },
+      (s) => { s.concerns[0]!.steps[0]!.title = "x".repeat(61); },
+      (s) => { s.concerns[0]!.steps[0]!.text = "x".repeat(281); },
+    ];
+    for (const mut of muts) expect(codes(mut)).toContain("E_SCHEMA");
   });
 });

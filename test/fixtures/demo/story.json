@@ -1,5 +1,5 @@
 {
-  "schema": "codestory/1",
+  "schema": "codestory/2",
   "diff": { "base": "{{base}}", "head": "{{head}}", "manifest": "{{manifest}}" },
   "generator": { "tool": "hand-written", "model": "none" },
   "overview": {
@@ -15,17 +15,37 @@
     {
       "id": "rate-limit", "title": "Login rate limiting",
       "summary": "Refuse a client after 5 failed logins in 15 minutes, counted in Redis.",
-      "nodes": ["session", "limiter", "login", "tests", "config"]
+      "steps": [
+        {
+          "title": "Login asks before it compares passwords",
+          "text": "The change starts in the login handler: it now asks a limiter whether this client may try at all, and reports every failure to it. A successful login still ends in `createSession()`, which is unchanged.",
+          "nodes": ["login", "session"]
+        },
+        {
+          "title": "The limiter that answers",
+          "text": "The handler needs two things from the limiter: a yes or no, and a place to record a failure. Both are a sliding window over a Redis sorted set. The tests pin the threshold and the window edges.",
+          "nodes": ["limiter", "tests"]
+        },
+        {
+          "title": "Where the numbers come from",
+          "text": "The limiter reads its threshold and window from app config, and its keys must outlive the window, so Redis is told not to evict them early.",
+          "nodes": ["config"]
+        }
+      ]
     },
     {
       "id": "logger-rename", "title": "Unrelated: logger rename",
       "summary": "`log.warn` → `logger.warn` in 6 files. Folded: nothing to reason about.",
-      "nodes": ["rename"]
+      "steps": [
+        { "title": "Rename at every call site", "text": "Import and call sites change name together; no message or behaviour moves.", "nodes": ["rename"] }
+      ]
     },
     {
       "id": "session-ttl", "title": "Unrelated: session TTL raised to 24h",
       "summary": "A one-line policy change riding along in this PR.",
-      "nodes": ["ttl"]
+      "steps": [
+        { "title": "One config value", "text": "The TTL that `createSession()` reads goes from 8 hours to 24.", "nodes": ["ttl"] }
+      ]
     }
   ],
   "nodes": [

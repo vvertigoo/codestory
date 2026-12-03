@@ -53,15 +53,17 @@ export function validateStory(input: unknown, m: Manifest, lineCount: LineCount)
 
   const membership = new Map<string, number>();
   story.concerns.forEach((c, i) => {
-    c.nodes.forEach((id, j) => {
-      const p = `/concerns/${i}/nodes/${j}`;
-      if (!nodes.has(id)) out.push({ code: "E_NODE_CONCERN", pointer: p, message: `concern "${c.id}" lists node "${id}", which does not exist` });
-      else if (membership.has(id)) out.push({ code: "E_NODE_CONCERN", pointer: p, message: `node "${id}" is listed more than once across concerns; each node belongs to exactly one concern` });
-      membership.set(id, (membership.get(id) ?? 0) + 1);
+    c.steps.forEach((st, j) => {
+      st.nodes.forEach((id, k) => {
+        const p = `/concerns/${i}/steps/${j}/nodes/${k}`;
+        if (!nodes.has(id)) out.push({ code: "E_NODE_CONCERN", pointer: p, message: `step "${st.title}" of concern "${c.id}" lists node "${id}", which does not exist` });
+        else if (membership.has(id)) out.push({ code: "E_NODE_CONCERN", pointer: p, message: `node "${id}" is listed in more than one step; each node belongs to exactly one step of one concern` });
+        membership.set(id, (membership.get(id) ?? 0) + 1);
+      });
     });
   });
   story.nodes.forEach((n, i) => {
-    if (!membership.has(n.id)) out.push({ code: "E_NODE_CONCERN", pointer: `/nodes/${i}`, message: `node "${n.id}" is in no concern; add it to the nodes list of exactly one concern` });
+    if (!membership.has(n.id)) out.push({ code: "E_NODE_CONCERN", pointer: `/nodes/${i}`, message: `node "${n.id}" is in no step; add it to the nodes list of exactly one step` });
   });
 
   story.nodes.forEach((n, i) => {

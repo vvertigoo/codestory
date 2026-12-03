@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { prepare } from "../src/cli/prepare.ts";
 import { loadReview, loadStory, type Review } from "../src/format/review.ts";
 import type { Story } from "../src/format/story.ts";
-import { layoutConcern, MAX_COL, packRows } from "../src/viewer/server/layout.ts";
+import { packRows } from "../src/viewer/server/layout.ts";
 import { startServer } from "../src/viewer/server/server.ts";
 import { Source } from "../src/viewer/server/source.ts";
 import { buildView, fileRowsFor } from "../src/viewer/server/view.ts";
@@ -12,21 +12,7 @@ import type { ViewData } from "../src/viewer/types.ts";
 import { demoRepo, demoStoryTemplate, edgeRepo, fillStory, git, type TempRepo } from "./helpers/repo.ts";
 
 describe("layout", () => {
-  test("columns follow reading-order depth; edges never point backwards", () => {
-    const nodes = ["a", "b", "c", "d", "e"];
-    const edges: [string, string][] = [["c", "a"], ["b", "c"], ["e", "d"]];
-    const cols = layoutConcern(nodes, edges);
-    expect(cols.flat().sort()).toEqual(nodes);
-    const col = (n: string) => cols.findIndex((c) => c.includes(n));
-    for (const [x, y] of edges) {
-      const [early, late] = nodes.indexOf(x) < nodes.indexOf(y) ? [x, y] : [y, x];
-      expect(col(early)).toBeLessThan(col(late));
-    }
-  });
-  test("splits tall columns and packs rows of at most 4 columns", () => {
-    const cols = layoutConcern(["a", "b", "c", "d", "e", "f", "g"], []);
-    expect(cols).toEqual([["a", "b", "c"], ["d", "e", "f"], ["g"]]);
-    expect(cols.every((c) => c.length <= MAX_COL)).toBe(true);
+  test("packs groups into rows of at most 4 columns; a wider group gets a row of its own", () => {
     const g = (id: string, n: number) => ({ id, cols: Array(n).fill(0) });
     expect(packRows([g("x", 3), g("y", 1), g("z", 2), g("w", 5), g("u", 1)])).toEqual([["x", "y"], ["z"], ["w"], ["u"]]);
   });
@@ -74,10 +60,16 @@ describe("view", () => {
     expect([adds, dels]).toEqual([v.pr.adds, v.pr.dels]);
   }
 
-  test("story mode: tour order, groups, arrows, every changed line reachable", async () => {
+  test("story mode: one column per step in tour order, arrows, every changed line reachable", async () => {
     const { v, src } = await view(story);
     expect(v.banner).toBeUndefined();
-    expect(v.order).toEqual(["overview", "session", "limiter", "login", "tests", "config", "rename", "ttl", "x:0"]);
+    expect(v.order).toEqual(["overview", "login", "session", "limiter", "tests", "config", "rename", "ttl", "x:0"]);
+    for (const c of story.concerns) {
+      expect(v.groups.find((g) => g.id === c.id)!.cols.map((col) => col.cards)).toEqual(c.steps.map((s) => s.nodes));
+    }
+    expect(v.groups.flatMap((g) => g.cols.map((col) => col.step?.n))).toEqual([1, 2, 3, 4, 5, undefined]);
+    const second = story.concerns[0]!.steps[1]!;
+    expect(v.groups[0]!.cols[1]!.step).toEqual({ n: 2, title: second.title, text: second.text });
     expect(v.groupRows.flat()).toEqual(["rate-limit", "logger-rename", "session-ttl", "unaccounted"]);
     expect(v.arrows).toHaveLength(story.edges.length);
     expect([v.pr.adds, v.pr.dels]).toEqual([412, 47]);
@@ -88,6 +80,7 @@ describe("view", () => {
     const { v, src } = await view(null);
     expect(v.banner).toBeUndefined();
     expect(v.groups.map((g) => g.id)).toEqual(["unaccounted"]);
+    expect(v.groups[0]!.cols.every((col) => !col.step)).toBe(true);
     assertReachable(v, { manifest: rev.manifest, story: null, findings: [], src });
   });
 

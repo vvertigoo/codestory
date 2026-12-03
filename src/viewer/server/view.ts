@@ -3,8 +3,8 @@
 import { type Manifest, type ManifestFile, hunkSpan } from "../../format/manifest.ts";
 import { type Coverage, type Finding, coverage, indexHunks, placementKey } from "../../format/refs.ts";
 import type { Story } from "../../format/story.ts";
-import type { Block, CardKind, FileNote, Row, ViewArrow, ViewCard, ViewData, ViewFile, ViewGroup } from "../types.ts";
-import { layoutConcern, packRows } from "./layout.ts";
+import type { Block, CardKind, FileNote, Row, ViewArrow, ViewCard, ViewCol, ViewData, ViewFile, ViewGroup } from "../types.ts";
+import { packRows } from "./layout.ts";
 import type { FileData, Source } from "./source.ts";
 
 export const JOIN_ROWS = 6;
@@ -165,10 +165,10 @@ function cardTotals(files: ViewFile[]) {
 
 const allLazy = (files: ManifestFile[]) => files.length > 0 && files.every((f) => f.flags.includes("generated") || f.flags.includes("large"));
 
-/** Columns of at most MAX_COL cards, in order. */
+/** Columns of at most MAX_COL cards, in order, for groups outside the story. */
 const chunk = (ids: string[]) => {
-  const cols: string[][] = [];
-  for (let i = 0; i < ids.length; i += MAX_COL) cols.push(ids.slice(i, i + MAX_COL));
+  const cols: ViewCol[] = [];
+  for (let i = 0; i < ids.length; i += MAX_COL) cols.push({ cards: ids.slice(i, i + MAX_COL) });
   return cols;
 };
 
@@ -231,12 +231,10 @@ export function buildView({ manifest: m, story, findings, reviewed, src }: Build
     };
 
     const nodeById = new Map(s.nodes.map((n) => [n.id, n]));
-    const concernOf = new Map<string, string>();
-    s.concerns.forEach((c) => c.nodes.forEach((n) => concernOf.set(n, c.id)));
-    const endNode = (e: (typeof s.edges)[number]["from"]) => (typeof e === "string" ? e : e.node);
+    let stepN = 0;
 
     s.concerns.forEach((c, ci) => {
-      for (const id of c.nodes) {
+      for (const id of c.steps.flatMap((st) => st.nodes)) {
         const n = nodeById.get(id)!;
         if (n.kind === "context") {
           const files: ViewFile[] = [];
@@ -266,10 +264,9 @@ export function buildView({ manifest: m, story, findings, reviewed, src }: Build
         }
         order.push(id);
       }
-      const intra = s.edges
-        .map((e) => [endNode(e.from), endNode(e.to)] as [string, string])
-        .filter(([a, b]) => concernOf.get(a) === c.id && concernOf.get(b) === c.id);
-      groups.push({ id: c.id, n: ci + 1, warn: false, title: c.title, summary: c.summary, cols: layoutConcern(c.nodes, intra) });
+      // One column per step: position on the canvas is reading order.
+      const cols = c.steps.map((st) => ({ step: { n: ++stepN, title: st.title, text: st.text }, cards: st.nodes }));
+      groups.push({ id: c.id, n: ci + 1, warn: false, title: c.title, summary: c.summary, cols });
     });
 
     s.edges.forEach((e, i) => {

@@ -1,6 +1,6 @@
 # codestory
 
-Review a pull request as a story. A coding agent groups the diff into concerns and cards and draws arrows between related lines. You read the result on one canvas, card by card, and mark code as reviewed.
+Review a pull request as a story. A coding agent groups the diff into concerns, tells each concern in steps (a short caption over a few cards of code), and draws arrows between related lines. You read the result on one canvas, step by step from left to right, and mark code as reviewed.
 
 codestory makes no model calls and no network requests. Every line it shows comes from git objects at the two commits under review.
 

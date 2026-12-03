@@ -19,7 +19,11 @@ export type ViewCard = {
   id: string; group: string; kind: CardKind; title: string; why: string; attention: string[];
   folded: boolean; markKeys: string[]; files: ViewFile[];
 };
-export type ViewGroup = { id: string; n: number; warn: boolean; title: string; summary: string; cols: string[][] };
+/** Caption of one story step. `n` runs 1..N across the story in tour order. */
+export type ViewStep = { n: number; title: string; text: string };
+/** One canvas column. The columns of a story concern are its steps; columns outside the story have no step. */
+export type ViewCol = { step?: ViewStep; cards: string[] };
+export type ViewGroup = { id: string; n: number; warn: boolean; title: string; summary: string; cols: ViewCol[] };
 export type ArrowKind = "flow" | "uses" | "tests" | "configures" | "related";
 export type End = { card: string; path?: string; line?: number; side?: "old" | "new" };
 export type ViewArrow = { id: string; kind: ArrowKind; label?: string; from: End; to: End };

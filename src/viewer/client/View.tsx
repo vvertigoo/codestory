@@ -17,7 +17,9 @@ export type CardV = {
   foldable: boolean; files: FileV[]; foldText: string; foldBtn: string; fold: () => void; farMeta: string;
 };
 
-export type GroupV = { id: string; cls: string; label: string; title: string; summary: string; progText: string; pct: number; cols: { cards: CardV[] }[] };
+export type StepV = { n: number; title: string; text: string; first: string; cls: string; go: () => void };
+
+export type GroupV = { id: string; cls: string; label: string; title: string; summary: string; progText: string; pct: number; cols: { step: StepV | null; cards: CardV[] }[] };
 
 export type ArrowV = { id: string; cls: string; d: string; ht: string; dt: string; dotCls: string; kindLabel: string; label: string; follow: (e: React.MouseEvent) => void };
 
@@ -28,7 +30,10 @@ export type ViewProps = {
   ovCls: string; prTitle: string; prSummary: string; know: string[]; prMeta: string;
   banner: { level: string; text: string; findings: string[]; more: number } | null;
   ovFarLine: string; ovHeading: string;
-  ovGroups: { key: string; n: string; title: string; warn: string; meta: string; pct: number; prog: string; go: () => void }[];
+  ovGroups: {
+    key: string; n: string; title: string; warn: string; meta: string; pct: number; prog: string; go: () => void;
+    steps: { n: number; title: string; cls: string; go: () => void }[];
+  }[];
   rows: { groups: GroupV[] }[];
   arrows: ArrowV[];
   pctW: string; progText: string; progCards: string; posText: string; posTitle: string; pageText: string;
@@ -138,6 +143,18 @@ function Card({ c, palette }: { c: CardV; palette: CSSProperties[] }) {
   );
 }
 
+/** Caption of a step, above its column. `data-step` names the step's first card, which the camera frames together with it. */
+function Step({ s }: { s: StepV }) {
+  return (
+    <header className={"step " + s.cls} data-step={s.first}>
+      <div className="sfar" aria-hidden="true"><span className="sfar-n">{s.n}</span>{s.title}</div>
+      <span className="stepn">{s.n}</span>
+      <button className="stept" onClick={s.go}>{s.title}</button>
+      <p className="stepx"><Prose text={s.text} /></p>
+    </header>
+  );
+}
+
 function Group({ g, palette }: { g: GroupV; palette: CSSProperties[] }) {
   return (
     <section className={"group " + g.cls} data-group={g.id}>
@@ -156,7 +173,10 @@ function Group({ g, palette }: { g: GroupV; palette: CSSProperties[] }) {
       <div className="gcols">
         {g.cols.map((col, ci) => (
           <div className="gcol" key={ci}>
-            {col.cards.map((c) => <Card key={c.id} c={c} palette={palette} />)}
+            {col.step && <Step s={col.step} />}
+            <div className="gcards">
+              {col.cards.map((c) => <Card key={c.id} c={c} palette={palette} />)}
+            </div>
           </div>
         ))}
       </div>
@@ -218,11 +238,22 @@ export default function View(v: ViewProps) {
             <h3 className="ovh">{v.ovHeading}</h3>
             <div className="ovgroups">
               {v.ovGroups.map((g) => (
-                <button key={g.key} className={"ovg " + g.warn} onClick={g.go}>
-                  <span className="ovn">{g.n}</span>
-                  <span><span className="ovgt">{g.title}</span><span className="ovgm">{g.meta}</span></span>
-                  <span className="ovgp"><span className="bar"><span style={{ width: g.pct + "%" }} /></span>{g.prog} lines</span>
-                </button>
+                <div key={g.key}>
+                  <button className={"ovg " + g.warn} onClick={g.go}>
+                    <span className="ovn">{g.n}</span>
+                    <span><span className="ovgt">{g.title}</span><span className="ovgm">{g.meta}</span></span>
+                    <span className="ovgp"><span className="bar"><span style={{ width: g.pct + "%" }} /></span>{g.prog} lines</span>
+                  </button>
+                  {g.steps.length > 0 && (
+                    <ol className="ovsteps">
+                      {g.steps.map((s) => (
+                        <li key={s.n}>
+                          <button className={"ovs " + s.cls} onClick={s.go}><span className="ovsn">{s.n}</span>{s.title}</button>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                </div>
               ))}
             </div>
             <h3 className="ovh">Arrows</h3>

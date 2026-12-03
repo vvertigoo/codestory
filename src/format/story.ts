@@ -11,6 +11,9 @@ export const LIMITS = {
   edgeLabel: 60,
   reason: 200,
   largeNode: 150,
+  stepTitle: 60,
+  stepText: 280,
+  stepNodes: 3,
 } as const;
 
 const Id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/).max(64).describe("Identifier: letters, digits, '-' and '_'.");
@@ -58,7 +61,7 @@ const Edge = z.discriminatedUnion("kind", [
 
 export const StorySchema = z.strictObject({
   $schema: z.string().optional(),
-  schema: z.literal("codestory/1"),
+  schema: z.literal("codestory/2"),
   diff: z.strictObject({
     base: z.string().regex(/^[0-9a-f]{40,64}$/),
     head: z.string().regex(/^[0-9a-f]{40,64}$/),
@@ -75,7 +78,12 @@ export const StorySchema = z.strictObject({
     id: Id,
     title: z.string().min(1).max(LIMITS.title),
     summary: z.string().min(1).max(LIMITS.why),
-    nodes: z.array(Id).min(1).describe("Member node IDs in reading order."),
+    steps: z.array(z.strictObject({
+      title: z.string().min(1).max(LIMITS.stepTitle).describe("Names the step in a few words. Shown above its column and on the zoomed-out canvas."),
+      text: z.string().min(1).max(LIMITS.stepText)
+        .describe("How this step follows from the previous one and what it adds. Never restate the code or a node's why."),
+      nodes: z.array(Id).min(1).max(LIMITS.stepNodes).describe("Node IDs read together in this step, in reading order."),
+    })).min(1).describe("The concern told in reading order. One step is one column on the canvas. Every node is in exactly one step."),
   })).min(1),
   nodes: z.array(Node).min(1),
   edges: z.array(Edge),
