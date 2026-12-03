@@ -187,11 +187,14 @@ function Group({ g, palette }: { g: GroupV; palette: CSSProperties[] }) {
 function Arrow({ a }: { a: ArrowV }) {
   return (
     <>
+      {/* Two layers: the line runs under the cards it passes, its ends sit on top of the cards they touch. */}
       <svg className={"arr " + a.cls} width="8" height="8">
         <path className="aln" d={a.d} />
+        <path className="ahit" d={a.d} onClick={a.follow}><title>Go to the other end</title></path>
+      </svg>
+      <svg className={"arr aend " + a.cls} width="8" height="8">
         <path className="ahd" d="M1 0 L-12 -6.5 L-12 6.5 Z" style={{ transform: a.ht }} />
         <path className={"adot " + a.dotCls} d="M-4.5 0a4.5 4.5 0 1 0 9 0a4.5 4.5 0 1 0 -9 0" style={{ transform: a.dt }} />
-        <path className="ahit" d={a.d} onClick={a.follow}><title>Go to the other end</title></path>
       </svg>
       {/* No left/top here: App.placeLabels positions the label as the camera moves, without a render. */}
       <div className={"alabel " + a.cls} data-al={a.id} onClick={a.follow} title="Go to the other end">

@@ -590,6 +590,11 @@ export default class App extends React.Component<{ data: ViewData }, State> {
         // Pull the whole pill inside the screen, not just its centre.
         const nx = fit(px, box.x0 + w / 2, box.x1 - w / 2), ny = fit(py, box.y0 + h / 2, box.y1 - h / 2);
         let clash = false;
+        // Lines run under cards, so a label over a card would sit on a hidden stretch of its curve.
+        for (const k in g.cards) {
+          const r = g.cards[k]!;
+          if (nx - w / 2 < r.x + r.w && nx + w / 2 > r.x && ny - h / 2 < r.y + r.h && ny + h / 2 > r.y) { clash = true; break; }
+        }
         for (let k = 0; k < taken.length && !clash; k += 4) {
           clash = nx - w / 2 < taken[k + 2]! && nx + w / 2 > taken[k]! && ny - h / 2 < taken[k + 3]! && ny + h / 2 > taken[k + 1]!;
         }

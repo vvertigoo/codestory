@@ -39,7 +39,7 @@ a{color:#0969DA}a:hover{color:#0550AE}
 .warn .gfar{color:#7A5400}
 
 /* cards */
-.card{position:relative;width:760px;box-sizing:border-box;background:#fff;border:1px solid #D0D7DE;border-radius:14px;box-shadow:0 1px 2px rgba(31,35,40,.06),0 6px 20px rgba(31,35,40,.05);transition:opacity .25s,box-shadow .25s,border-color .25s}
+.card{position:relative;z-index:2;width:760px;box-sizing:border-box;background:#fff;border:1px solid #D0D7DE;border-radius:14px;box-shadow:0 1px 2px rgba(31,35,40,.06),0 6px 20px rgba(31,35,40,.05);transition:opacity .25s,box-shadow .25s,border-color .25s}
 .card.ctx{background:#F6F8FA;border-style:dashed;border-color:#B7C0CA;box-shadow:none}
 .card.unc{border-color:#D4A72C}
 .card.cur{border-color:#0969DA;box-shadow:0 0 0 3px #0969DA,0 16px 40px rgba(9,105,218,.16)}
@@ -129,8 +129,10 @@ a{color:#0969DA}a:hover{color:#0550AE}
 .far .ovfar{display:flex}
 
 /* arrows */
-.arrows{position:absolute;left:0;top:0;width:0;height:0;overflow:visible;pointer-events:none;z-index:3}
-.arr{position:absolute;left:0;top:0;overflow:visible}
+/* Stacking inside .world: groups < arrow lines (1) < cards (2) < arrow ends and labels (3). .arrows takes no z-index, so its children layer among the cards. */
+.arrows{position:absolute;left:0;top:0;width:0;height:0;overflow:visible;pointer-events:none}
+.arr{position:absolute;left:0;top:0;overflow:visible;z-index:1}
+.aend{z-index:3}
 .aln{fill:none;stroke:var(--ac);stroke-width:calc(1.7px * var(--sw));stroke-linecap:round;opacity:.42;transition:opacity .25s}
 .ahd,.adot{fill:var(--ac);opacity:.42;transition:opacity .25s}
 .adot.nodot{display:none}
@@ -146,8 +148,8 @@ a{color:#0969DA}a:hover{color:#0550AE}
 .ak-conf .aln{stroke-dasharray:1 6}
 .ak-rel .aln{stroke-dasharray:4 6}
 .ahit{fill:none;stroke:transparent;stroke-width:calc(14px * var(--sw));stroke-linecap:round;pointer-events:stroke;cursor:pointer}
-.arr:hover .aln,.arr:hover .ahd,.arr:hover .adot{opacity:1}
-.alabel{position:absolute;transform:translate(-50%,-50%);display:flex;gap:6px;align-items:baseline;white-space:nowrap;padding:4px 10px;border-radius:999px;background:#fff;border:1px solid #D0D7DE;font:500 12px Inter,system-ui,sans-serif;color:#424A53;opacity:.7;transition:opacity .25s,border-color .25s;pointer-events:auto;cursor:pointer;user-select:none}
+.arr:hover .aln,.arr:hover+.aend .ahd,.arr:hover+.aend .adot{opacity:1}
+.alabel{position:absolute;z-index:3;transform:translate(-50%,-50%);display:flex;gap:6px;align-items:baseline;white-space:nowrap;padding:4px 10px;border-radius:999px;background:#fff;border:1px solid #D0D7DE;font:500 12px Inter,system-ui,sans-serif;color:#424A53;opacity:.7;transition:opacity .25s,border-color .25s;pointer-events:auto;cursor:pointer;user-select:none}
 .alabel:hover{opacity:1;border-color:var(--ac)}
 .world.glide .alabel{transition:opacity .25s,border-color .25s,left 560ms cubic-bezier(.22,.8,.24,1),top 560ms cubic-bezier(.22,.8,.24,1)}
 .alabel .akl{font-weight:600;color:var(--ac);font-size:11px;letter-spacing:.03em;text-transform:uppercase}
