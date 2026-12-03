@@ -2,12 +2,14 @@
 
 /** [palette index, text]; index -1 marks a whitespace run. */
 export type Tok = [color: number, text: string];
-/** key = placement key that owns a changed row. */
-export type Row = [sign: " " | "+" | "-", oldNo: number | null, newNo: number | null, toks: Tok[], key?: string];
+/** key = placement key that owns a changed row. "~" is a context row whose whitespace changed. */
+export type Row = [sign: " " | "+" | "-" | "~", oldNo: number | null, newNo: number | null, toks: Tok[], key?: string];
 export type Block = { s: number; e: number; adds: number; dels: number; label: string; keys: string[] };
-export type FileNote = "binary" | "generated" | "large" | "mode" | "renamed" | "submodule";
+export type FileNote = "binary" | "generated" | "large" | "mode" | "renamed" | "submodule" | "whitespace";
 export type ViewFile = {
   path: string; oldPath?: string; total: number; adds: number; dels: number;
+  /** Lines that differ only in whitespace or line endings; shown as context. */
+  ws?: number;
   note?: FileNote;
   blocks: Block[];
   segments: { s: number; rows: Row[] }[];
@@ -22,7 +24,7 @@ export type ArrowKind = "flow" | "uses" | "tests" | "configures" | "related";
 export type End = { card: string; path?: string; line?: number; side?: "old" | "new" };
 export type ViewArrow = { id: string; kind: ArrowKind; label?: string; from: End; to: End };
 export type ViewData = {
-  pr: { title: string; summary: string; context: string[]; base: string; head: string; files: number; adds: number; dels: number };
+  pr: { title: string; summary: string; context: string[]; base: string; head: string; files: number; adds: number; dels: number; ws: number };
   banner?: { level: "warn" | "error"; text: string; findings: string[] };
   /** Token styles: CSS colour, plus italic where the theme asks for it. */
   palette: { color: string; italic?: true }[];

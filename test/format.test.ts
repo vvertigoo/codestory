@@ -42,10 +42,20 @@ describe("manifest on edge cases", () => {
     expect(file("nonl.txt").hunks.map((h) => [h.new.start, h.adds, h.dels])).toEqual([[2, 1, 1]]);
   });
 
+  test("whitespace and line-ending differences are counted per file and are in no hunk", () => {
+    const shape = (p: string) => [file(p).whitespace, file(p).hunks.map((h) => [h.kind, h.new.start, h.adds, h.dels])];
+    expect(shape("ws-only.c")).toEqual([2, [["file", 0, 0, 0]]]);
+    expect(shape("eol.txt")).toEqual([3, [["file", 0, 0, 0]]]);
+    expect(shape("ws-mixed.c")).toEqual([1, [["replace", 3, 1, 1], ["add", 5, 1, 0]]]);
+    expect(file("ws-new.c")).toMatchObject({ status: "renamed", oldPath: "ws-old.c" });
+    expect(shape("ws-new.c")).toEqual([1, [["file", 0, 0, 0]]]);
+    expect(file("crlf.txt").whitespace).toBeUndefined();
+  });
+
   test("hunk IDs are sequential and counts match git numstat", () => {
     const ids = m.files.flatMap((f) => f.hunks.map((h) => h.id));
     expect(ids).toEqual(ids.map((_, i) => `H${i + 1}`));
-    const numstat = git(r.dir, ["diff", "--numstat", "-M", r.base, r.head]).trim().split("\n");
+    const numstat = git(r.dir, ["diff", "--numstat", "-M", "-w", r.base, r.head]).trim().split("\n");
     let adds = 0, dels = 0;
     for (const l of numstat) {
       const [a, d] = l.split("\t");

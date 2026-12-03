@@ -86,11 +86,16 @@ export function edgeRepo(): TempRepo & { base: string; head: string } {
     ".gitattributes": "gen/** linguist-generated\n",
     "crlf.txt": "a\r\nb\r\nc\r\n",
     "nonl.txt": "x\ny",
+    "ws-only.c": "int a;\n\tint b;\n\tint c;\nint d;\n",
+    "ws-mixed.c": "int a;\n\tint b;\n\tint c;\nint d;\n",
+    "ws-old.c": lines(10, (i) => (i === 2 ? "\tindented" : `keep ${i}`)),
+    "eol.txt": "a\r\nb\r\nc\r\n",
   });
   const base = r.commit("base");
   rmSync(join(r.dir, "deleted.ts"));
   rmSync(join(r.dir, "old-name.ts"));
   rmSync(join(r.dir, "pure-old.ts"));
+  rmSync(join(r.dir, "ws-old.c"));
   writeFiles(r.dir, {
     "added.ts": lines(8, (i) => `export const a${i} = ${i};`),
     "multi.ts": lines(60, (i) => (i === 5 ? "line five" : i === 40 ? "line forty" : `line ${i}`)),
@@ -101,6 +106,10 @@ export function edgeRepo(): TempRepo & { base: string; head: string } {
     "gen/out.ts": lines(6, (i) => `gen ${i}`),
     "crlf.txt": "a\r\nB\r\nc\r\n",
     "nonl.txt": "x\nz",
+    "ws-only.c": "int a;\n    int b;\n    int c;  \nint d;\n",
+    "ws-mixed.c": "int a;\n    int b;\n    int c2;\nint d;\nint e;\n",
+    "ws-new.c": lines(10, (i) => (i === 2 ? "    indented" : `keep ${i}`)),
+    "eol.txt": "a\nb\nc\n",
   });
   chmodSync(join(r.dir, "script.sh"), 0o755);
   const head = r.commit("head");

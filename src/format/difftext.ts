@@ -17,15 +17,17 @@ export function renderDiffText(m: Manifest, lines: (sha: string | undefined) => 
     "read other code with `git show <head>:<path>`.",
     "",
     "Row format:  <kind> <old line> <new line> | <text>",
-    "  ctx  = unchanged context (not part of any hunk), shown for orientation only",
+    "  ctx  = context (not part of any hunk), shown for orientation only; its text is the head side",
     "  del  = deleted line (old side)      add = added line (new side)",
+    "Whitespace and line-ending differences are not changes: such lines are ctx and belong to no hunk.",
     "Hunk header: ## <ID> <kind> ...   add/del hunks may be split with { \"hunk\", \"lines\" }; replace and file hunks are atomic.",
     "",
   ];
   const files = m.files.length;
   const adds = m.files.reduce((s, f) => s + f.hunks.reduce((t, h) => t + h.adds, 0), 0);
   const dels = m.files.reduce((s, f) => s + f.hunks.reduce((t, h) => t + h.dels, 0), 0);
-  out.push(`${files} files changed, +${adds} -${dels}`, "");
+  const ws = m.files.reduce((s, f) => s + (f.whitespace ?? 0), 0);
+  out.push(`${files} files changed, +${adds} -${dels}${ws ? `, ${ws} more lines differ in whitespace only` : ""}`, "");
 
   const w = 5;
   const num = (n: number | null) => (n === null ? "" : String(n)).padStart(w);
@@ -33,11 +35,12 @@ export function renderDiffText(m: Manifest, lines: (sha: string | undefined) => 
   for (const f of m.files) {
     const fa = f.hunks.reduce((s, h) => s + h.adds, 0), fd = f.hunks.reduce((s, h) => s + h.dels, 0);
     out.push("=".repeat(78));
-    out.push(`FILE ${f.path}  (${f.status}${f.oldPath ? ` from ${f.oldPath}` : ""})  +${fa} -${fd}${f.flags.length ? `  [${f.flags.join(", ")}]` : ""}`);
+    const wsNote = f.whitespace ? `  ~${f.whitespace} whitespace-only` : "";
+    out.push(`FILE ${f.path}  (${f.status}${f.oldPath ? ` from ${f.oldPath}` : ""})  +${fa} -${fd}${wsNote}${f.flags.length ? `  [${f.flags.join(", ")}]` : ""}`);
     out.push("=".repeat(78));
     const first = f.hunks[0];
     if (first?.kind === "file") {
-      const why = f.flags.length ? f.flags.join(", ") : f.status === "renamed" ? "pure rename" : "no line changes";
+      const why = f.flags.length ? f.flags.join(", ") : f.whitespace ? "whitespace-only changes" : f.status === "renamed" ? "pure rename" : "no line changes";
       out.push(`## ${first.id} file  (whole-file unit: ${why}; +${first.adds} -${first.dels}; content omitted; reference as "${first.id}", cannot be split)`, "");
       continue;
     }
@@ -71,7 +74,7 @@ export function renderDiffText(m: Manifest, lines: (sha: string | undefined) => 
         }
         if (r.hunk >= 0) lastHunk = r.hunk;
         const kind = r.sign === "+" ? "add" : r.sign === "-" ? "del" : "ctx";
-        const text = r.sign === "+" ? newL[r.new! - 1] : oldL[r.old! - 1];
+        const text = r.sign === "-" ? oldL[r.old! - 1] : newL[r.new! - 1];
         out.push(`${kind} ${num(r.old)} ${num(r.new)} | ${text}`);
       }
     });

@@ -1,11 +1,17 @@
 // Port of the prototype's App.jsx: camera, review state, and view building, driven by ViewData.
 
 import React from "react";
-import type { ArrowKind, Block, Row, ViewCard, ViewData, ViewFile, ViewGroup } from "../types.ts";
+import type { ArrowKind, Block, End, Row, ViewArrow, ViewCard, ViewData, ViewFile, ViewGroup } from "../types.ts";
 import { fetchRows, putState } from "./api.ts";
 import View, { type ArrowV, type CardV, type GroupV, type RowV, type ViewProps } from "./View.tsx";
+import { type Bezier, bezAt, visibleSpots } from "./curve.ts";
 
 const CARD_W = 760;
+/** Screen px kept between an arrow label and the viewport edge; the bottom one clears the control strip. */
+const LABEL_PAD = 10;
+const LABEL_BOT = 80;
+/** World px kept between two arrow labels. */
+const LABEL_GAP = 4;
 const TOP_M = 64;
 const BOT_M = 104;
 const FAR_AT = 0.45;
@@ -13,7 +19,7 @@ const BANNER_MAX = 12;
 const KIND_LABEL: Record<string, string> = { logic: "Logic", interface: "Interface", data: "Data", test: "Test", config: "Config", docs: "Docs", mechanical: "Mechanical", context: "Context", uncovered: "Not covered" };
 const ARROW_CLS: Record<ArrowKind, string> = { flow: "flow", uses: "uses", tests: "tests", configures: "conf", related: "rel" };
 const ARROW_LABEL: Record<ArrowKind, string> = { flow: "data flow", uses: "uses", tests: "tests", configures: "configures", related: "related" };
-const NOTE_LABEL: Record<string, string> = { binary: "binary", generated: "generated", large: "large", mode: "mode change", renamed: "renamed", submodule: "submodule" };
+const NOTE_LABEL: Record<string, string> = { binary: "binary", generated: "generated", large: "large", mode: "mode change", renamed: "renamed", submodule: "submodule", whitespace: "whitespace only" };
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
@@ -23,6 +29,7 @@ type Geo = { cards: Record<string, Rect>; lines: Record<string, { y: number; h: 
 type Ext = Record<string, { up: number; down: number }>;
 type State = { cur: number; page: number; rev: Set<string>; unfold: Record<string, boolean>; ext: Ext; geo: Geo | null; zoom: number; focused: boolean; rowsVer: number };
 type Anc = Record<string, { kind: string; hot: boolean }>;
+type Curve = { a: ViewArrow; p: Bezier; ang: number; dot: boolean };
 
 export default class App extends React.Component<{ data: ViewData }, State> {
   D: ViewData;
@@ -39,6 +46,12 @@ export default class App extends React.Component<{ data: ViewData }, State> {
   geoStr = "";
   root: HTMLDivElement | null = null;
   world: HTMLDivElement | null = null;
+  arrowsEl: HTMLDivElement | null = null;
+  /** Arrow curves of `curveGeo`, by arrow id. */
+  curveMap = new Map<string, Curve>();
+  curveGeo: Geo | null = null;
+  /** Label sizes in world px by arrow id, read in measure() so that panning never forces layout. */
+  labelSize: Record<string, [number, number]> = {};
   drag: { id: number; x: number; y: number; cx: number; cy: number; on: boolean } | null = null;
   suppress = false;
   ro?: ResizeObserver;
@@ -76,6 +89,7 @@ export default class App extends React.Component<{ data: ViewData }, State> {
 
   setRoot = (el: HTMLDivElement | null) => { this.root = el; };
   setWorld = (el: HTMLDivElement | null) => { this.world = el; };
+  setArrows = (el: HTMLDivElement | null) => { this.arrowsEl = el; };
   onFocus = () => { if (!this.state.focused) this.setState({ focused: true }); };
   onBlur = (e: React.FocusEvent) => {
     if (this.root && e.relatedTarget && this.root.contains(e.relatedTarget as Node)) return;
@@ -185,6 +199,7 @@ export default class App extends React.Component<{ data: ViewData }, State> {
   }
 
   override componentDidUpdate() {
+    this.placeLabels();
     cancelAnimationFrame(this.raf);
     this.raf = requestAnimationFrame(() => this.measure());
   }
@@ -212,17 +227,19 @@ export default class App extends React.Component<{ data: ViewData }, State> {
     for (const r of [...Object.values(cards), ...Object.values(groups)]) { x0 = Math.min(x0, r.x); y0 = Math.min(y0, r.y); x1 = Math.max(x1, r.x + r.w); y1 = Math.max(y1, r.y + r.h); }
     if (!isFinite(x0)) return;
     const geo: Geo = { cards, lines, groups, bounds: { x: x0 - 80, y: y0 - 240, w: x1 - x0 + 160, h: y1 - y0 + 320, hy: 0 } };
+    this.arrowsEl?.querySelectorAll<HTMLElement>(".alabel").forEach((el) => {
+      // Far zoom hides labels, so they have no size then; the last one stays.
+      if (el.offsetWidth) this.labelSize[el.dataset.al!] = [el.offsetWidth, el.offsetHeight];
+    });
     const str = JSON.stringify(geo);
-    const changed = str !== this.geoStr;
-    this.geoStr = str;
-    this.geo = geo;
-    if (changed) this.setState({ geo });
-    if (!this.centered) { this.centered = true; this.go(0, 0, false); }
+    if (str !== this.geoStr) { this.geoStr = str; this.geo = geo; this.setState({ geo }); }
+    if (!this.centered) { this.centered = true; this.go(0, 0, false); } else this.placeLabels();
   }
 
   readS() { return clamp((this.vw - 120) / CARD_W, 0.5, 1.15); }
 
-  camFor(i: number, page: number) {
+  /** Camera for a card: page `page` of it, or with `at` the window that puts world y `at` mid-screen. */
+  camFor(i: number, page: number, at?: number) {
     const id = this.D.order[i]!;
     const R = this.geo?.cards[id];
     if (!R) return null;
@@ -231,24 +248,25 @@ export default class App extends React.Component<{ data: ViewData }, State> {
     if (id === "overview") s = clamp(avail / R.h, 0.5, s);
     const x = this.vw / 2 - (R.x + R.w / 2) * s;
     const ph = avail / s;
-    if (R.h <= ph + 1) return { x, y: TOP_M + (avail - R.h * s) / 2 - R.y * s, s, pages: 1 };
+    if (R.h <= ph + 1) return { x, y: TOP_M + (avail - R.h * s) / 2 - R.y * s, s, pages: 1, page: 0 };
     const stepW = ph - 72 / s;
     const pages = 1 + Math.ceil((R.h - ph) / stepW);
-    const p = clamp(page, 0, pages - 1);
-    const top = Math.min(R.y + p * stepW, R.y + R.h - ph);
-    return { x, y: TOP_M - top * s, s, pages };
+    const last = R.y + R.h - ph;
+    let top: number;
+    if (at == null) { page = clamp(page, 0, pages - 1); top = Math.min(R.y + page * stepW, last); }
+    else { top = clamp(at - ph / 2, R.y, last); page = Math.min(pages - 1, Math.round((top - R.y) / stepW)); }
+    return { x, y: TOP_M - top * s, s, pages, page };
   }
 
   pagesOf(i: number) { return this.camFor(i, 0)?.pages ?? 1; }
 
-  go(i: number, page: number, anim = true) {
+  go(i: number, page: number, anim = true, at?: number) {
     i = clamp(i, 0, this.D.order.length - 1);
-    const c = this.camFor(i, page);
+    const c = this.camFor(i, page, at);
     if (!c) return;
-    page = clamp(page, 0, c.pages - 1);
     this.cam = { x: c.x, y: c.y, s: c.s };
     this.apply(anim);
-    if (i !== this.state.cur || page !== this.state.page) this.setState({ cur: i, page });
+    if (i !== this.state.cur || c.page !== this.state.page) this.setState({ cur: i, page: c.page });
   }
 
   step(dir: number) {
@@ -300,6 +318,7 @@ export default class App extends React.Component<{ data: ViewData }, State> {
     while (gs < 14) gs *= 3;
     r.style.backgroundSize = `${gs.toFixed(2)}px ${gs.toFixed(2)}px`;
     r.style.backgroundPosition = `${x.toFixed(1)}px ${y.toFixed(1)}px`;
+    this.placeLabels();
     clearTimeout(this.settleT);
     this.settleT = window.setTimeout(() => {
       w.classList.remove("moving", "glide");
@@ -401,11 +420,11 @@ export default class App extends React.Component<{ data: ViewData }, State> {
         const kOld = o !== null ? `${c.id}|${f.path}|old|${o}` : "";
         const ak = sign !== "-" && kNew && anc[kNew] ? kNew : sign !== "+" && kOld && anc[kOld] ? kOld : "";
         const a = ak ? anc[ak] : undefined;
-        let cls = sign === "+" ? "a" : sign === "-" ? "d" : "";
+        let cls = sign === "+" ? "a" : sign === "-" ? "d" : sign === "~" ? "ws" : "";
         if (hd) cls += " hd";
         if (a) cls += ` anc ak-${a.kind}${a.hot ? " ahot" : ""}`;
         const shown = sign === "-" ? "" : n ?? "";
-        rows.push({ ln: true, cls, o: o ?? "", n: shown, sg: sign === "+" ? "+" : sign === "-" ? "−" : "", toks, anc: ak });
+        rows.push({ ln: true, cls, o: o ?? "", n: shown, sg: sign === "-" ? "−" : sign === " " ? "" : sign, toks, anc: ak });
       }
     });
     if (merged.length) {
@@ -438,6 +457,7 @@ export default class App extends React.Component<{ data: ViewData }, State> {
     const files = open ? c.files.map((f) => ({
       path: f.oldPath ? `${f.oldPath} → ${f.path}` : f.path,
       note: f.note ? NOTE_LABEL[f.note]! : "",
+      ws: f.ws ? `~${f.ws} whitespace` : "",
       adds: f.adds, dels: f.dels, hasStat: !isCtx,
       rows: this.fileRows(c, f, anc, done),
     })) : [];
@@ -459,20 +479,23 @@ export default class App extends React.Component<{ data: ViewData }, State> {
     };
   }
 
-  arrowViews(curId: string): ArrowV[] {
-    const g = this.state.geo;
-    if (!g) return [];
-    const out: ArrowV[] = [];
-    const lineY = (ep: ViewData["arrows"][number]["from"]) => {
-      if (!ep.line) return null;
-      const l = g.lines[`${ep.card}|${ep.path}|${ep.side ?? "new"}|${ep.line}`];
-      return l ? l.y + Math.min(l.h, 20) / 2 : null;
-    };
+  // ---------- arrows ----------
+  /** World y of an arrow end's anchor line, or null when the end has no visible anchor. */
+  lineY(g: Geo, ep: End) {
+    if (!ep.line) return null;
+    const l = g.lines[`${ep.card}|${ep.path}|${ep.side ?? "new"}|${ep.line}`];
+    return l ? l.y + Math.min(l.h, 20) / 2 : null;
+  }
+
+  /** Arrow curves for a geometry, by arrow id. */
+  curves(g: Geo): Map<string, Curve> {
+    if (g === this.curveGeo) return this.curveMap;
+    const out = new Map<string, Curve>();
     for (const a of this.D.arrows) {
       const R1 = g.cards[a.from.card], R2 = g.cards[a.to.card];
       if (!R1 || !R2) continue;
       // An end without a visible anchor line attaches at the card's header row.
-      const y1 = lineY(a.from), y2 = lineY(a.to);
+      const y1 = this.lineY(g, a.from), y2 = this.lineY(g, a.to);
       let p0: [number, number], p3: [number, number], n0: [number, number], n3: [number, number];
       const hOverlap = Math.min(R1.x + R1.w, R2.x + R2.w) - Math.max(R1.x, R2.x);
       if (hOverlap > 0 && y1 == null && y2 == null) {
@@ -490,22 +513,83 @@ export default class App extends React.Component<{ data: ViewData }, State> {
       const k = clamp(dist * 0.42, 40, 260);
       const c1 = [p0[0] + n0[0] * k, p0[1] + n0[1] * k] as const;
       const c2 = [p3[0] + n3[0] * k, p3[1] + n3[1] * k] as const;
-      const f = (v: number) => v.toFixed(1);
-      const d = `M${f(p0[0])} ${f(p0[1])} C${f(c1[0])} ${f(c1[1])} ${f(c2[0])} ${f(c2[1])} ${f(p3[0])} ${f(p3[1])}`;
-      const ang = Math.atan2(-n3[1], -n3[0]) * 180 / Math.PI;
-      const mid = [(p0[0] + 3 * c1[0] + 3 * c2[0] + p3[0]) / 8, (p0[1] + 3 * c1[1] + 3 * c2[1] + p3[1]) / 8] as const;
+      out.set(a.id, { a, p: [p0, c1, c2, p3], ang: Math.atan2(-n3[1], -n3[0]) * 180 / Math.PI, dot: y1 != null });
+    }
+    this.curveGeo = g;
+    return (this.curveMap = out);
+  }
+
+  arrowViews(curId: string): ArrowV[] {
+    const g = this.state.geo;
+    if (!g) return [];
+    const out: ArrowV[] = [];
+    const f = (v: number) => v.toFixed(1);
+    for (const { a, p: [p0, c1, c2, p3], ang, dot } of this.curves(g).values()) {
       const hot = curId !== "overview" && (a.from.card === curId || a.to.card === curId);
       out.push({
-        id: a.id, d,
+        id: a.id,
+        d: `M${f(p0[0])} ${f(p0[1])} C${f(c1[0])} ${f(c1[1])} ${f(c2[0])} ${f(c2[1])} ${f(p3[0])} ${f(p3[1])}`,
         cls: `ak-${ARROW_CLS[a.kind]}${hot ? " hot" : ""}${curId === "overview" ? " calm" : ""}`,
         ht: `translate(${f(p3[0])}px, ${f(p3[1])}px) rotate(${ang.toFixed(1)}deg) scale(var(--sw, 1))`,
         dt: `translate(${f(p0[0])}px, ${f(p0[1])}px) scale(var(--sw, 1))`,
-        dotCls: y1 != null ? "" : "nodot",
-        lx: f(mid[0]), ly: f(mid[1]),
+        dotCls: dot ? "" : "nodot",
         kindLabel: ARROW_LABEL[a.kind], label: a.label ?? "",
+        follow: (e) => this.follow(a.id, e),
       });
     }
     return out;
+  }
+
+  /** Click on an arrow or its label: go to the end farther from the pointer. */
+  follow(id: string, e: React.MouseEvent) {
+    const w = this.world, g = this.geo;
+    const c = g && this.curves(g).get(id);
+    if (!w || !g || !c) return;
+    // The world's box on screen is the camera as drawn, also in the middle of a glide.
+    const b = w.getBoundingClientRect();
+    const s = b.width / w.offsetWidth;
+    const x = (e.clientX - b.left) / s, y = (e.clientY - b.top) / s;
+    const [p0, , , p3] = c.p;
+    const far = Math.hypot(x - p0[0], y - p0[1]) < Math.hypot(x - p3[0], y - p3[1]) ? c.a.to : c.a.from;
+    const i = this.D.order.indexOf(far.card);
+    if (i >= 0) this.go(i, 0, true, this.lineY(g, far) ?? undefined);
+  }
+
+  /**
+   * Keeps each arrow label on the on-screen part of its curve: as near the curve's middle as the screen
+   * allows, and clear of the labels placed before it where the curve has room.
+   */
+  placeLabels() {
+    const el = this.arrowsEl, g = this.geo;
+    const { x, y, s } = this.cam;
+    if (!el || !g || s < FAR_AT) return; // far zoom hides labels
+    const box = { x0: (LABEL_PAD - x) / s, y0: (LABEL_PAD - y) / s, x1: (this.vw - LABEL_PAD - x) / s, y1: (this.vh - LABEL_BOT - y) / s };
+    const curves = this.curves(g);
+    const fit = (v: number, lo: number, hi: number) => (lo > hi ? (lo + hi) / 2 : clamp(v, lo, hi));
+    const taken: number[] = []; // x0, y0, x1, y1 of every label placed on screen so far
+    el.querySelectorAll<HTMLElement>(".alabel").forEach((lab) => {
+      const id = lab.dataset.al!;
+      const c = curves.get(id);
+      if (!c) return;
+      const [w, h] = this.labelSize[id] ?? [0, 0];
+      let cx = 0, cy = 0, set = false;
+      const onScreen = visibleSpots(c.p, box, (px, py) => {
+        // Pull the whole pill inside the screen, not just its centre.
+        const nx = fit(px, box.x0 + w / 2, box.x1 - w / 2), ny = fit(py, box.y0 + h / 2, box.y1 - h / 2);
+        let clash = false;
+        for (let k = 0; k < taken.length && !clash; k += 4) {
+          clash = nx - w / 2 < taken[k + 2]! && nx + w / 2 > taken[k]! && ny - h / 2 < taken[k + 3]! && ny + h / 2 > taken[k + 1]!;
+        }
+        // The spot nearest the middle stands unless a free one turns up.
+        if (!set || !clash) { cx = nx; cy = ny; set = true; }
+        return !clash;
+      });
+      if (onScreen) taken.push(cx - w / 2 - LABEL_GAP, cy - h / 2 - LABEL_GAP, cx + w / 2 + LABEL_GAP, cy + h / 2 + LABEL_GAP);
+      else [cx, cy] = bezAt(c.p, 0.5); // the arrow is off screen, and so is its label
+      const left = `${cx.toFixed(1)}px`, top = `${cy.toFixed(1)}px`;
+      if (lab.style.left !== left) lab.style.left = left;
+      if (lab.style.top !== top) lab.style.top = top;
+    });
   }
 
   renderVals(): ViewProps {
@@ -580,11 +664,11 @@ export default class App extends React.Component<{ data: ViewData }, State> {
       : null;
 
     return {
-      setRoot: this.setRoot, setWorld: this.setWorld, onKey: this.onKey, onFocus: this.onFocus, onBlur: this.onBlur,
+      setRoot: this.setRoot, setWorld: this.setWorld, setArrows: this.setArrows, onKey: this.onKey, onFocus: this.onFocus, onBlur: this.onBlur,
       palette: this.styles,
       ovCls: curId === "overview" ? "cur" : nxId === "overview" ? "nx" : "",
       prTitle: D.pr.title, prSummary: D.pr.summary, know: D.pr.context,
-      prMeta: `${plural(D.pr.files, "file")}  ·  +${D.pr.adds} −${D.pr.dels}`,
+      prMeta: `${plural(D.pr.files, "file")}  ·  +${D.pr.adds} −${D.pr.dels}${D.pr.ws ? `  ·  ~${D.pr.ws} whitespace-only` : ""}`,
       banner,
       ovFarLine: far, ovHeading: heading,
       ovGroups, rows,

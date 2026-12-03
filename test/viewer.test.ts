@@ -9,7 +9,7 @@ import { startServer } from "../src/viewer/server/server.ts";
 import { Source } from "../src/viewer/server/source.ts";
 import { buildView, fileRowsFor } from "../src/viewer/server/view.ts";
 import type { ViewData } from "../src/viewer/types.ts";
-import { demoRepo, demoStoryTemplate, fillStory, git, type TempRepo } from "./helpers/repo.ts";
+import { demoRepo, demoStoryTemplate, edgeRepo, fillStory, git, type TempRepo } from "./helpers/repo.ts";
 
 describe("layout", () => {
   test("columns follow reading-order depth; edges never point backwards", () => {
@@ -65,7 +65,7 @@ describe("view", () => {
       const total = holders[0]!.x.total;
       const rows = fileRowsFor(input, f.path, 0, total - 1)!;
       rows.forEach((row, i) => {
-        if (row[0] === " ") return;
+        if (row[0] === " " || row[0] === "~") return;
         if (row[0] === "+") adds++; else dels++;
         const ok = holders.some(({ c, x }) => c.markKeys.includes(row[4]!) && x.blocks.some((b) => i >= b.s && i <= b.e));
         if (!ok) throw new Error(`${f.path} row ${i} (${row[4]}) is not reachable`);
@@ -104,6 +104,27 @@ describe("view", () => {
     const { v, src } = await view(st, [{ code: "E_NOT_PLACED", pointer: "/nodes", message: "x" }]);
     expect(v.cards.some((c) => c.id === "u:bun.lock")).toBe(true);
     assertReachable(v, { manifest: rev.manifest, story: st, findings: [], src });
+  });
+});
+
+describe("whitespace-only changes", () => {
+  test("read as context marked ~ with head's text, and are not counted", async () => {
+    const r = edgeRepo();
+    try {
+      const rev = loadReview(prepare(r.dir, r.base, r.head));
+      expect(readFileSync(join(rev.dir, "diff.txt"), "utf8")).toContain("ctx     2     2 |     int b;");
+      const src = new Source(rev.repo, rev.manifest);
+      await src.loadAll();
+      const input = { manifest: rev.manifest, story: null, findings: [], reviewed: [], src };
+      const v = buildView(input);
+      const fileOf = (p: string) => v.cards.flatMap((c) => c.files).find((f) => f.path === p)!;
+      expect(fileOf("ws-only.c")).toMatchObject({ note: "whitespace", ws: 2, adds: 0, dels: 0 });
+      expect(fileOf("ws-mixed.c")).toMatchObject({ ws: 1, adds: 2, dels: 1 });
+      const rows = fileRowsFor(input, "ws-mixed.c", 0, 99)!;
+      expect(rows.map((x) => x[0] + x[3].map((t) => t[1]).join(""))).toEqual([
+        " int a;", "~    int b;", "-\tint c;", "+    int c2;", " int d;", "+int e;",
+      ]);
+    } finally { r.cleanup(); }
   });
 });
 

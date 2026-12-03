@@ -76,6 +76,7 @@ a{color:#0969DA}a:hover{color:#0550AE}
 .tx{white-space:pre-wrap;overflow-wrap:anywhere;padding-right:12px}
 .ln.a{background:#E6FFEC}.ln.a .no{background:#CCFFD8;color:#3E7A4D}.ln.a .sg{color:#1A7F37}
 .ln.d{background:#FFEBE9}.ln.d .no{background:#FFD7D5;color:#9A3A36}.ln.d .sg{color:#CF222E}
+.ws .sg{color:#9A6700}
 .ctx .code{color:#424A53}
 .ctx .ln .no{background:#F1F3F5}
 .ln.hd{opacity:.5}
@@ -132,7 +133,11 @@ a{color:#0969DA}a:hover{color:#0550AE}
 .ak-tests .aln{stroke-dasharray:9 6}
 .ak-conf .aln{stroke-dasharray:1 6}
 .ak-rel .aln{stroke-dasharray:4 6}
-.alabel{position:absolute;transform:translate(-50%,-50%);display:flex;gap:6px;align-items:baseline;white-space:nowrap;padding:4px 10px;border-radius:999px;background:#fff;border:1px solid #D0D7DE;font:500 12px Inter,system-ui,sans-serif;color:#424A53;opacity:.7;transition:opacity .25s,border-color .25s}
+.ahit{fill:none;stroke:transparent;stroke-width:calc(14px * var(--sw));stroke-linecap:round;pointer-events:stroke;cursor:pointer}
+.arr:hover .aln,.arr:hover .ahd,.arr:hover .adot{opacity:1}
+.alabel{position:absolute;transform:translate(-50%,-50%);display:flex;gap:6px;align-items:baseline;white-space:nowrap;padding:4px 10px;border-radius:999px;background:#fff;border:1px solid #D0D7DE;font:500 12px Inter,system-ui,sans-serif;color:#424A53;opacity:.7;transition:opacity .25s,border-color .25s;pointer-events:auto;cursor:pointer;user-select:none}
+.alabel:hover{opacity:1;border-color:var(--ac)}
+.world.glide .alabel{transition:opacity .25s,border-color .25s,left 560ms cubic-bezier(.22,.8,.24,1),top 560ms cubic-bezier(.22,.8,.24,1)}
 .alabel .akl{font-weight:600;color:var(--ac);font-size:11px;letter-spacing:.03em;text-transform:uppercase}
 .alabel.hot{opacity:1;border-color:var(--ac);box-shadow:0 2px 8px rgba(31,35,40,.10);color:#1F2328}
 .alabel.calm{opacity:.9}
@@ -194,4 +199,5 @@ kbd{display:inline-block;min-width:18px;padding:1px 5px;border:1px solid #D0D7DE
 .banner ul{margin:0;padding-left:18px;font:500 12px/1.5 'JetBrains Mono',ui-monospace,monospace;overflow-wrap:anywhere}
 .ic{font:500 .9em 'JetBrains Mono',ui-monospace,monospace;padding:1px 4px;border-radius:4px;background:rgba(175,184,193,.25)}
 .fhead .fnote{font-weight:500;color:#7A5400;margin-left:8px}
+.fhead .fws{color:#9A6700;margin-right:10px}
 .fhead .fpath{overflow-wrap:anywhere;min-width:0}

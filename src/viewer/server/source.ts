@@ -13,6 +13,8 @@ export type FileData = {
   spanHunk: Hunk[];
   oldToks: Tok[][];
   newToks: Tok[][];
+  /** Indices of context rows whose text differs between base and head: whitespace-only changes. */
+  ws: Set<number>;
 };
 
 /** Files with no line rows to show: binary content or submodule pointers. */
@@ -27,11 +29,15 @@ export class Source {
 
   private async build(path: string, oldLines: string[], newLines: string[], spans: FileData["spans"], spanHunk: Hunk[], oldKey: string, newKey: string): Promise<FileData> {
     const rows = unifiedRows(oldLines.length, newLines.length, spans);
+    const ws = new Set<number>();
+    if (oldLines !== newLines) {
+      rows.forEach((r, i) => { if (r.sign === " " && oldLines[r.old! - 1] !== newLines[r.new! - 1]) ws.add(i); });
+    }
     const [oldToks, newToks] = await Promise.all([
       this.hl.tokens(oldKey, path, oldLines),
       this.hl.tokens(newKey, path, newLines),
     ]);
-    return { rows, spans, spanHunk, oldToks, newToks };
+    return { rows, spans, spanHunk, ws, oldToks, newToks };
   }
 
   /** Loads every changed text file (once). */

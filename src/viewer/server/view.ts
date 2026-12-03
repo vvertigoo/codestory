@@ -18,8 +18,10 @@ type KeyOf = (f: ManifestFile, d: FileData, i: number) => string | undefined;
 
 export function toRow(d: FileData, i: number, key: string | undefined): Row {
   const r = d.rows[i]!;
-  const toks = r.sign === "+" ? d.newToks[r.new! - 1]! : d.oldToks[r.old! - 1]!;
-  return key ? [r.sign, r.old, r.new, toks, key] : [r.sign, r.old, r.new, toks];
+  // Context shows head's text: with whitespace ignored, the two sides of a context row can differ.
+  const toks = r.sign === "-" ? d.oldToks[r.old! - 1]! : d.newToks[r.new! - 1]!;
+  const sign = d.ws.has(i) ? "~" : r.sign;
+  return key ? [sign, r.old, r.new, toks, key] : [sign, r.old, r.new, toks];
 }
 
 /** Rows [s, e] of a file, with owner keys. */
@@ -35,6 +37,7 @@ function noteOf(f: ManifestFile): FileNote | undefined {
   if (f.hunks[0]?.kind !== "file") return undefined;
   if (f.flags.includes("large")) return "large";
   if (f.flags.includes("generated")) return "generated";
+  if (f.whitespace) return "whitespace";
   if (f.flags.includes("mode")) return "mode";
   if (f.status === "renamed") return "renamed";
   return undefined;
@@ -47,6 +50,7 @@ const NOTE_TEXT: Record<FileNote, string> = {
   renamed: "Renamed, content unchanged",
   generated: "Generated file",
   large: "Large change",
+  whitespace: "Only whitespace or line endings changed",
 };
 
 /** Files whose rows are fetched only on unfold. */
@@ -103,7 +107,7 @@ function segmentsFor(f: ManifestFile | undefined, d: FileData, blocks: Block[], 
 
 /** A card's view of one changed file, restricted to the placement keys the card owns. */
 function changedFileView(f: ManifestFile, d: FileData | undefined, keys: Set<string>, keyOf: KeyOf): ViewFile {
-  const base = { path: f.path, ...(f.oldPath ? { oldPath: f.oldPath } : {}) };
+  const base = { path: f.path, ...(f.oldPath ? { oldPath: f.oldPath } : {}), ...(f.whitespace ? { ws: f.whitespace } : {}) };
   const note = noteOf(f);
   const own = f.hunks.filter((h) => keys.has(h.id) || [...keys].some((k) => k.startsWith(h.id + ":")));
   if (noteOnly(f, d)) {
@@ -311,6 +315,7 @@ export function buildView({ manifest: m, story, findings, reviewed, src }: Build
       summary: ov?.summary ?? "",
       context: ov?.context ?? [],
       base: m.base, head: m.head, files: m.files.length, adds, dels,
+      ws: m.files.reduce((s, f) => s + (f.whitespace ?? 0), 0),
     },
     ...(banner ? { banner } : {}),
     palette: src.hl.palette,

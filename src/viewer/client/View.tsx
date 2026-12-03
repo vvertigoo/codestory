@@ -8,7 +8,7 @@ export type RowV =
   | { hh: true; label: string; adds: number; dels: number; cls: string; btn: string; toggle: () => void }
   | { gap: true; text: string; act: (() => void) | null };
 
-export type FileV = { path: string; note: string; adds: number; dels: number; hasStat: boolean; rows: RowV[] };
+export type FileV = { path: string; note: string; adds: number; dels: number; ws: string; hasStat: boolean; rows: RowV[] };
 
 export type CardV = {
   id: string; cls: string; kindLabel: string; title: string; why: string; attn: string[];
@@ -19,10 +19,10 @@ export type CardV = {
 
 export type GroupV = { id: string; cls: string; label: string; title: string; summary: string; progText: string; pct: number; cols: { cards: CardV[] }[] };
 
-export type ArrowV = { id: string; cls: string; d: string; ht: string; dt: string; dotCls: string; lx: string; ly: string; kindLabel: string; label: string };
+export type ArrowV = { id: string; cls: string; d: string; ht: string; dt: string; dotCls: string; kindLabel: string; label: string; follow: (e: React.MouseEvent) => void };
 
 export type ViewProps = {
-  setRoot: (el: HTMLDivElement | null) => void; setWorld: (el: HTMLDivElement | null) => void;
+  setRoot: (el: HTMLDivElement | null) => void; setWorld: (el: HTMLDivElement | null) => void; setArrows: (el: HTMLDivElement | null) => void;
   onKey: (e: React.KeyboardEvent) => void; onFocus: () => void; onBlur: (e: React.FocusEvent) => void;
   palette: CSSProperties[];
   ovCls: string; prTitle: string; prSummary: string; know: string[]; prMeta: string;
@@ -65,7 +65,7 @@ function Row({ r, palette }: { r: RowV; palette: CSSProperties[] }) {
       <div className={"ln " + r.cls} data-anc={r.anc || undefined}>
         <span className="no">{r.o}</span>
         <span className="no">{r.n}</span>
-        <span className="sg">{r.sg}</span>
+        <span className="sg" title={r.sg === "~" ? "Only whitespace changed on this line; not counted as a change" : undefined}>{r.sg}</span>
         <span className="tx">{r.toks.map((t, i) => (t[0] < 0
           ? <span key={i} className="w">{t[1]}</span>
           : <span key={i} style={palette[t[0]]}>{t[1]}</span>))}</span>
@@ -121,7 +121,12 @@ function Card({ c, palette }: { c: CardV; palette: CSSProperties[] }) {
         <div className="file" key={f.path}>
           <div className="fhead">
             <span className="fpath">{f.path}{f.note && <span className="fnote">{f.note}</span>}</span>
-            {f.hasStat && <span className="fs"><span className="add">+{f.adds}</span> <span className="del">−{f.dels}</span></span>}
+            {f.hasStat && (
+              <span className="fs">
+                {f.ws && <span className="fws" title="Lines that differ only in whitespace or line endings; not shown as changes">{f.ws}</span>}
+                <span className="add">+{f.adds}</span> <span className="del">−{f.dels}</span>
+              </span>
+            )}
             {c.isCtx && <span className="fs">unchanged</span>}
           </div>
           <div className="code">
@@ -166,8 +171,10 @@ function Arrow({ a }: { a: ArrowV }) {
         <path className="aln" d={a.d} />
         <path className="ahd" d="M1 0 L-12 -6.5 L-12 6.5 Z" style={{ transform: a.ht }} />
         <path className={"adot " + a.dotCls} d="M-4.5 0a4.5 4.5 0 1 0 9 0a4.5 4.5 0 1 0 -9 0" style={{ transform: a.dt }} />
+        <path className="ahit" d={a.d} onClick={a.follow}><title>Go to the other end</title></path>
       </svg>
-      <div className={"alabel " + a.cls} style={{ left: a.lx + "px", top: a.ly + "px" }}>
+      {/* No left/top here: App.placeLabels positions the label as the camera moves, without a render. */}
+      <div className={"alabel " + a.cls} data-al={a.id} onClick={a.follow} title="Go to the other end">
         <span className="akl">{a.kindLabel}</span>
         {a.label && <span>{a.label}</span>}
       </div>
@@ -230,6 +237,7 @@ export default function View(v: ViewProps) {
             <div className="keys">
               <span><kbd>→</kbd> next</span><span><kbd>←</kbd> back</span><span><kbd>R</kbd> mark reviewed</span>
               <span><kbd>F</kbd> fit all</span><span>drag to pan  ·  pinch or ⌘ scroll to zoom</span>
+              <span>click an arrow to jump to its other end</span>
             </div>
           </section>
 
@@ -242,7 +250,7 @@ export default function View(v: ViewProps) {
           </div>
         </div>
 
-        <div className="arrows" aria-hidden="true">
+        <div className="arrows" aria-hidden="true" ref={v.setArrows}>
           {v.arrows.map((a) => <Arrow key={a.id} a={a} />)}
         </div>
       </div>

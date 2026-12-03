@@ -66,7 +66,7 @@ The user's instruction to any agent is one sentence: run `prepare`, follow `PROM
 
 The agent never quotes code and never invents locations. `prepare` issues IDs; the story references them.
 
-- The diff is computed with pinned flags (`-U0 -M --no-ext-diff --no-textconv --diff-algorithm=histogram`) so the same two SHAs always yield the same manifest. With zero context, a **hunk** is one contiguous block of changed lines: the atomic unit.
+- The diff is computed with pinned flags (`-U0 -M --no-ext-diff --no-textconv --diff-algorithm=histogram --ignore-all-space`) so the same two SHAs always yield the same manifest. With zero context, a **hunk** is one contiguous block of changed lines: the atomic unit. Lines that differ only in whitespace or line endings are in no hunk; the manifest records their count per file.
 - Hunks get sequential IDs (`H1`..`Hn`) in manifest order. `diff.txt` is the agent-readable rendering: each hunk under its ID, each line prefixed with its real line number, with surrounding context shown but marked as context.
 - Binary files, mode-only changes, pure renames, and generated files (path patterns plus `linguist-generated` in `.gitattributes`) collapse to one file-level hunk each, flagged in the manifest.
 - A hunk reference is `"H17"`, or `{ "hunk": "H17", "lines": "120-180" }` to take part of a hunk, or `{ "file": "path" }` for every hunk in a file.
@@ -175,7 +175,7 @@ One private Bun package, three directories with a one-way dependency: `format` (
 4. `open` shows the canvas centred on the overview card. Advancing walks concerns in order and nodes in listed order, entirely by camera movement. The whole review can be completed without any panel, modal, or second view.
 5. Every card shows its full diff inline. No card has an internal scrollbar. Expanding context reflows without overlapping other cards.
 6. An edge with a line anchor visibly attaches at that line. Zoomed out, concerns, cards, and edge kinds are distinguishable without legible code.
-7. A story with one hunk deliberately removed still shows that hunk, under Unaccounted. Total changed lines shown in the viewer equals `git diff --numstat` for the two SHAs.
+7. A story with one hunk deliberately removed still shows that hunk, under Unaccounted. Total changed lines shown in the viewer equals `git diff --numstat -w` for the two SHAs.
 8. Code shown is identical with a dirty working tree and with an unrelated branch checked out.
 9. Review marks survive a server restart, survive story regeneration for the same SHAs, and survive a new `head` for every hunk whose content did not change.
 10. A diff containing two unrelated changes renders as two concerns with separate progress.
@@ -205,6 +205,7 @@ One private Bun package, three directories with a one-way dependency: `format` (
 | Layout source | Automatic in viewer | Coordinates in the story | Agents are poor at layout, and coordinates would couple the format to one renderer. |
 | Review state | Per hunk, content-hashed, repo-wide | Per node, per story | Progress survives regrouping and PR updates. |
 | File format | JSON + JSON Schema | YAML, Markdown with front matter | Every agent emits JSON reliably; schema doubles as the spec. Prose is capped, so escaping cost is small. |
+| Whitespace | Ignored in the diff, counted per file, marked per line | Shown as changes; a viewer or CLI toggle | On a real PR, re-indentation and line-ending churn was about a third of the diff and buried the code changes. A toggle would make the manifest depend on an option. |
 | Distribution | Private Bun package | npm publish | User requirement for now. |
 
 ## Open Questions and Risks

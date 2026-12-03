@@ -38,10 +38,14 @@ export function resolveRange(g: Git, baseRef: string, headRef: string) {
 }
 
 const DIFF_COMMON = ["-M50%", "--no-ext-diff", "--no-textconv"];
+/** How lines are matched; shared by --numstat and the patch so that their counts agree. */
+const LINE_MATCH = ["--diff-algorithm=histogram", "--indent-heuristic"];
+/** Lines that differ only in whitespace (indentation, trailing blanks, CR at line end) are not changes. */
+const IGNORE_WS = "--ignore-all-space";
 
 export const PATCH_FLAGS = [
-  "-U0", ...DIFF_COMMON, "--no-color", "--diff-algorithm=histogram",
-  "--indent-heuristic", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/",
+  "-U0", ...DIFF_COMMON, ...LINE_MATCH, IGNORE_WS, "--no-color",
+  "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/",
 ];
 
 export type RawEntry = {
@@ -69,19 +73,25 @@ export function diffRaw(g: Git, base: string, head: string): RawEntry[] {
   return out;
 }
 
-export type NumStat = { adds: number; dels: number; binary: boolean };
+export type NumStat = { path: string; adds: number; dels: number; binary: boolean };
 
-export function diffNumstat(g: Git, base: string, head: string): NumStat[] {
-  const parts = gitText(g, ["diff", "--numstat", "-z", ...DIFF_COMMON, base, head]).split("\0");
+/**
+ * Per-file line counts, in diff order. With "ignore" the counts match the patch, and a modified file
+ * whose lines differ only in whitespace has no entry. With "count" every changed file has one.
+ */
+export function diffNumstat(g: Git, base: string, head: string, whitespace: "ignore" | "count"): NumStat[] {
+  const ws = whitespace === "ignore" ? [IGNORE_WS] : [];
+  const parts = gitText(g, ["diff", "--numstat", "-z", ...DIFF_COMMON, ...LINE_MATCH, ...ws, base, head]).split("\0");
   const out: NumStat[] = [];
   let i = 0;
   while (i < parts.length) {
     const rec = parts[i++];
     if (!rec) continue;
-    const [a, d, p] = rec.split("\t") as [string, string, string];
-    if (p === "") i += 2; // rename: old\0new\0 follow
+    const [a, d, ...rest] = rec.split("\t") as [string, string, ...string[]];
+    let path = rest.join("\t");
+    if (path === "") { i++; path = parts[i++]!; } // rename: old\0new\0 follow
     const binary = a === "-";
-    out.push({ adds: binary ? 0 : Number(a), dels: binary ? 0 : Number(d), binary });
+    out.push({ path, adds: binary ? 0 : Number(a), dels: binary ? 0 : Number(d), binary });
   }
   return out;
 }

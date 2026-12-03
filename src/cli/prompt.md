@@ -32,6 +32,7 @@ Files here:
 - Every changed line goes into exactly one node, or into `unplaced`. Reference hunks by ID: `"H17"`; part of a pure-add or pure-delete hunk: `{ "hunk": "H17", "lines": "120-180" }` (absolute line numbers, new side for `add` hunks, old side for `del` hunks; `replace` and `file` hunks cannot be split); every hunk of a file: `{ "file": "path/to/file" }`.
 - Split large added files with `lines` so no card is a wall of code (the validator warns above 150 changed lines).
 - Put renames, moves, formatting, and other changes with nothing to reason about in `mechanical` nodes: they are shown folded.
+- Whitespace and line-ending differences are not hunks: `diff.txt` shows such lines as `ctx`. A file that changed only that way is one `file` hunk marked whitespace-only. Collect those files in one `mechanical` node.
 - The order of `nodes` inside a concern is the reading order: what must be understood first comes first. Usually the thing being called before its callers, or the data shape before the code using it.
 - Add a `context` node only when the reader needs unchanged code to follow the change (the function a new call hooks into). Use them sparingly. A context node has `refs: [{ "file", "lines" }]` at head and no hunks.
 - Lockfiles, generated files, and vendored code go in `unplaced` with a short reason, not in nodes.

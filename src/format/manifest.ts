@@ -24,6 +24,8 @@ export type ManifestFile = {
   newBlob?: string;
   flags: FileFlag[];
   hunks: Hunk[];
+  /** Lines that differ only in whitespace or line endings. They are in no hunk. */
+  whitespace?: number;
 };
 
 export type Manifest = { schema: "codestory-manifest/1"; base: string; head: string; files: ManifestFile[]; hash: string };
@@ -80,16 +82,20 @@ export function manifestHash(m: Omit<Manifest, "hash">): string {
 export function buildManifest(repo: string, base: string, head: string): Manifest {
   const g: Git = { cwd: repo, attrSource: head };
   const raw = diffRaw(g, base, head);
-  const num = diffNumstat(g, base, head);
+  // `lit` counts every differing line; `num` and the patch ignore whitespace, as the hunks do.
+  const lit = diffNumstat(g, base, head, "count");
+  const num = diffNumstat(g, base, head, "ignore");
   const patch = diffPatch(g, base, head);
-  if (raw.length !== num.length || raw.length !== patch.length) {
-    throw new GitError(`diff outputs disagree: ${raw.length} raw, ${num.length} numstat, ${patch.length} patch entries`);
+  if (raw.length !== lit.length || num.length !== patch.length) {
+    throw new GitError(`diff outputs disagree: ${raw.length} raw, ${lit.length} and ${num.length} numstat, ${patch.length} patch entries`);
   }
+  /** Files git still reports with whitespace ignored. A file missing here changed in whitespace only. */
+  const real = new Map(num.map((ns, i) => [ns.path, { ns, ph: patch[i]! }]));
   const attrs = checkAttr(g, "linguist-generated", raw.map((r) => r.path));
 
   let n = 0;
   const files: ManifestFile[] = raw.map((r, i) => {
-    const ns = num[i]!, ph = patch[i]!;
+    const { ns, ph } = real.get(r.path) ?? { ns: { path: r.path, adds: 0, dels: 0, binary: false }, ph: [] };
     const status: ManifestFile["status"] =
       r.status === "A" ? "added" : r.status === "D" ? "deleted" : r.status === "R" ? "renamed" : "modified";
     const flags: FileFlag[] = [];
@@ -107,6 +113,9 @@ export function buildManifest(repo: string, base: string, head: string): Manifes
     if (r.oldPath !== undefined) f.oldPath = r.oldPath;
     if (r.oldSha !== NULL_SHA) f.oldBlob = r.oldSha;
     if (r.newSha !== NULL_SHA) f.newBlob = r.newSha;
+    // Both diffs add and delete the same net number of lines, so the added side alone measures the difference.
+    const ws = lit[i]!.adds - ns.adds;
+    if (ws > 0) f.whitespace = ws;
 
     const whole = ns.binary || submodule || generated || flags.includes("large") || ph.length === 0;
     if (whole) {
