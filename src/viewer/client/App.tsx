@@ -5,6 +5,7 @@ import type { ArrowKind, Block, End, Row, ViewArrow, ViewCard, ViewData, ViewFil
 import { fetchRows, putState } from "./api.ts";
 import View, { type ArrowV, type CardV, type GroupV, type NoteV, type ReviewV, type RowV, type ViewProps } from "./View.tsx";
 import { type Bezier, bezAt, visibleSpots } from "./curve.ts";
+import { type Settings, THEMES, type Theme, applySettings, saveSettings } from "./settings.ts";
 
 const CARD_W = 760;
 /** Screen px kept between an arrow label and the viewport edge; the bottom one clears the control strip. */
@@ -34,11 +35,11 @@ const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 type Rect = { x: number; y: number; w: number; h: number; hy: number };
 type Geo = { cards: Record<string, Rect>; lines: Record<string, { y: number; h: number }>; notes: Record<string, { y: number; h: number }>; groups: Record<string, Rect>; bounds: Rect };
 type Ext = Record<string, { up: number; down: number }>;
-type State = { cur: number; page: number; rev: Set<string>; unfold: Record<string, boolean>; ext: Ext; geo: Geo | null; zoom: number; focused: boolean; rowsVer: number };
+type State = { cur: number; page: number; rev: Set<string>; unfold: Record<string, boolean>; ext: Ext; geo: Geo | null; zoom: number; focused: boolean; rowsVer: number; settings: Settings; settingsOpen: boolean };
 type Anc = Record<string, { kind: string; hot: boolean }>;
 type Curve = { a: ViewArrow; p: Bezier; ang: number; dot: boolean };
-/** `rows` is given on an exported page: every row of every file, by path. */
-type Props = { data: ViewData; rows?: Record<string, Row[]> };
+/** `rows` is given on an exported page: every row of every file, by path. `settings` are the stored ones, already applied to the page. */
+type Props = { data: ViewData; rows?: Record<string, Row[]>; settings: Settings };
 
 export default class App extends React.Component<Props, State> {
   D: ViewData;
@@ -91,7 +92,7 @@ export default class App extends React.Component<Props, State> {
       this.groupById[g.id] = g;
       for (const col of g.cols) if (col.step) for (const id of col.cards) this.stepOf[id] = col.step.n;
     }
-    this.state = { cur: 0, page: 0, rev: new Set(this.D.reviewed), unfold: {}, ext: {}, geo: null, zoom: 100, focused: false, rowsVer: 0 };
+    this.state = { cur: 0, page: 0, rev: new Set(this.D.reviewed), unfold: {}, ext: {}, geo: null, zoom: 100, focused: false, rowsVer: 0, settings: props.settings, settingsOpen: false };
   }
 
   putRows(path: string, s: number, rows: Row[]) {
@@ -122,7 +123,8 @@ export default class App extends React.Component<Props, State> {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const k = e.key;
     let handled = true;
-    if (k === "ArrowRight" || k === "PageDown") this.next();
+    if (k === "Escape" && this.state.settingsOpen) this.closeSettings();
+    else if (k === "ArrowRight" || k === "PageDown") this.next();
     else if (k === "ArrowLeft" || k === "PageUp") this.prev();
     else if ((k === "r" || k === "R") && !this.readOnly) this.markCur();
     else if (k === "f" || k === "F") this.fit();
@@ -142,6 +144,18 @@ export default class App extends React.Component<Props, State> {
   fit = () => this.doFit(true);
   zoomIn = () => this.zoomBy(1.25);
   zoomOut = () => this.zoomBy(0.8);
+  toggleSettings = () => this.setState((st) => ({ settingsOpen: !st.settingsOpen }));
+  /** Hands the keyboard back to the canvas: the panel's buttons, one of which may hold the focus, go away. */
+  closeSettings() {
+    this.setState({ settingsOpen: false });
+    this.root?.focus({ preventScroll: true });
+  }
+  setTheme(theme: Theme) {
+    const settings = { ...this.state.settings, theme };
+    applySettings(settings);
+    saveSettings(settings);
+    this.setState({ settings });
+  }
 
   // pointer + wheel (attached natively for passive:false and to avoid re-renders while panning)
   wheel = (e: WheelEvent) => {
@@ -157,6 +171,7 @@ export default class App extends React.Component<Props, State> {
   pdown = (e: PointerEvent) => {
     if (e.button !== 0 && e.button !== 1) return;
     if ((e.target as Element).closest?.(".strip")) return;
+    if (this.state.settingsOpen) this.closeSettings();
     if (this.root && document.activeElement !== this.root && !this.root.contains(document.activeElement)) this.root.focus({ preventScroll: true });
     this.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, cx: this.cam.x, cy: this.cam.y, on: false };
   };
@@ -763,6 +778,8 @@ export default class App extends React.Component<Props, State> {
       next: this.next, prev: this.prev, markCur: this.markCur, fit: this.fit, zoomIn: this.zoomIn, zoomOut: this.zoomOut,
       zoom: st.zoom,
       showHint: !st.focused,
+      settingsOpen: st.settingsOpen, toggleSettings: this.toggleSettings,
+      themes: THEMES.map((t) => ({ id: t.id, label: t.label, on: t.id === st.settings.theme, pick: () => this.setTheme(t.id) })),
       readOnly: this.readOnly,
     };
   }

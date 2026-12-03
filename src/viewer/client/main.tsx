@@ -11,18 +11,22 @@ import "./styles.css";
 import { createRoot } from "react-dom/client";
 import App from "./App.tsx";
 import { fetchView } from "./api.ts";
+import { applySettings, loadSettings } from "./settings.ts";
 import type { Snapshot } from "../types.ts";
 
+// Before the first render, so the loading screen is in the chosen theme too.
+const settings = loadSettings();
+applySettings(settings);
 const root = createRoot(document.getElementById("root")!);
 /** An exported page carries its data in this element; the live viewer asks its server. */
 const snapshot = document.getElementById("snapshot");
 if (snapshot) {
   const s = JSON.parse(snapshot.textContent!) as Snapshot;
-  root.render(<App data={s.view} rows={s.rows} />);
+  root.render(<App data={s.view} rows={s.rows} settings={settings} />);
 } else {
   root.render(<div className="loading">Loading review…</div>);
   fetchView().then(
-    (data) => root.render(<App data={data} />),
+    (data) => root.render(<App data={data} settings={settings} />),
     (e: Error) => root.render(<div className="loading">Could not load the review: {e.message}</div>),
   );
 }

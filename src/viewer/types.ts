@@ -44,7 +44,7 @@ export type ViewReview =
 export type ViewData = {
   pr: { title: string; summary: string; context: string[]; base: string; head: string; files: number; adds: number; dels: number; ws: number };
   banner?: { level: "warn" | "error"; text: string; findings: string[] };
-  /** Token styles: CSS colour, plus italic where the theme asks for it. */
+  /** Token styles: a CSS colour (a variable the client's theme defines), plus italic where the highlighter asks for it. */
   palette: { color: string; italic?: true }[];
   groups: ViewGroup[];
   groupRows: string[][];

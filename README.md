@@ -23,7 +23,7 @@ codestory validate <reviewDir> [--review] [--json]  # checks story.json (or revi
 codestory open [<reviewDir>] [--port N] [--no-browser]
 ```
 
-`prepare` writes `manifest.json`, `diff.txt`, `story.schema.json`, `PROMPT.md`, `review.schema.json` and `REVIEW.md` into the review directory. It also adds `.codestory/` to the repository's local `info/exclude`. `open` starts a viewer on `127.0.0.1`; with no directory it opens the most recently prepared review. Without a valid `story.json` the viewer shows the diff one file per card.
+`prepare` writes `manifest.json`, `diff.txt`, `story.schema.json`, `PROMPT.md`, `review.schema.json` and `REVIEW.md` into the review directory. It also adds `.codestory/` to the repository's local `info/exclude`. `open` starts a viewer on `127.0.0.1`, port 7421 unless `--port` names another; with no directory it opens the most recently prepared review. Without a valid `story.json` the viewer shows the diff one file per card.
 
 Whitespace and line-ending differences are not treated as changes (`git diff --ignore-all-space`), so a reformatted file shows only the lines whose code changed. The viewer counts the ignored lines per file (`~N whitespace`) and marks each with `~` in the gutter. A file that changed only in whitespace is one folded note.
 
@@ -42,6 +42,8 @@ The two agents do not depend on each other and can run at the same time. The rev
 Review progress is saved in `state.json` in the review directory.
 
 **Export** in the viewer's control strip downloads the page as one HTML file, `codestory-<base>-<head>.html`, to share with people who do not run codestory. It holds the story, the findings and the full text of every file shown, opens from disk with no network access, and is read-only: it has no review marks and no progress.
+
+**Settings** in the control strip choose the theme: Default or Catppuccin Mocha. The browser keeps the choice for the viewer's address, so it holds for every review opened on the same port. If port 7421 is in use, `open` serves on a free port, and the viewer there keeps its own settings. An exported page keeps its settings apart from the viewer's.
 
 ## Agent skill
 

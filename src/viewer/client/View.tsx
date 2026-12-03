@@ -56,6 +56,9 @@ export type ViewProps = {
   markLabel: string; markCls: string;
   next: () => void; prev: () => void; markCur: () => void; fit: () => void; zoomIn: () => void; zoomOut: () => void;
   zoom: number; showHint: boolean;
+  settingsOpen: boolean; toggleSettings: () => void;
+  /** The choices of the theme setting; `on` marks the one in use. */
+  themes: { id: string; label: string; on: boolean; pick: () => void }[];
   /** An exported page: no marking, no progress, no export. Inside groups it shows as null toggles and empty progress texts. */
   readOnly: boolean;
 };
@@ -395,11 +398,21 @@ export default function View(v: ViewProps) {
         <span className="zp">{v.zoom}%</span>
         <button onClick={v.zoomIn} aria-label="Zoom in"><Icon d="M3.5 8h9M8 3.5v9" /></button>
         <button onClick={v.fit}>Fit <kbd>F</kbd></button>
-        {!v.readOnly && (
-          <>
-            <div className="sep" />
-            <a href="/api/export" download title="Download this page as one read-only HTML file to share">Export</a>
-          </>
+        <div className="sep" />
+        {!v.readOnly && <a href="/api/export" download title="Download this page as one read-only HTML file to share">Export</a>}
+        <button className={v.settingsOpen ? "on" : undefined} onClick={v.toggleSettings} aria-label="Settings" aria-expanded={v.settingsOpen} title="Settings">
+          <Icon d="M2.5 5h6M12 5h1.5M8.5 5a1.75 1.75 0 1 0 3.5 0a1.75 1.75 0 1 0 -3.5 0M2.5 11h1.5M7.5 11h6M4 11a1.75 1.75 0 1 0 3.5 0a1.75 1.75 0 1 0 -3.5 0" />
+        </button>
+        {v.settingsOpen && (
+          <div className="settings" role="group" aria-label="Settings">
+            <h3 className="ovh">Settings</h3>
+            <div className="setrow">
+              <span>Theme</span>
+              <div className="seg">
+                {v.themes.map((t) => <button key={t.id} aria-pressed={t.on} onClick={t.pick}>{t.label}</button>)}
+              </div>
+            </div>
+          </div>
         )}
       </div>
     </div>

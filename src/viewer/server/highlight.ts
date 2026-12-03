@@ -4,21 +4,21 @@ import { type BundledLanguage, type Highlighter, bundledLanguagesInfo, createHig
 import type { ThemeRegistrationRaw } from "shiki";
 import type { Tok } from "../types.ts";
 
-// Colours of the prototype's token classes (.k .s .n .c .f .ty).
-const FG = "#1F2328";
+// Token colours are CSS variables, so the client's theme decides them: styles.css gives each --tk-* a value per theme.
+const FG = "var(--tk-fg)";
 const THEME: ThemeRegistrationRaw = {
   name: "codestory",
   type: "light",
   settings: [
     { settings: { foreground: FG, background: "#ffffff" } },
-    { scope: ["comment", "punctuation.definition.comment"], settings: { foreground: "#6E7781", fontStyle: "italic" } },
-    { scope: ["keyword", "storage", "keyword.operator.new", "keyword.operator.expression", "keyword.control", "variable.language"], settings: { foreground: "#8250DF" } },
+    { scope: ["comment", "punctuation.definition.comment"], settings: { foreground: "var(--tk-comment)", fontStyle: "italic" } },
+    { scope: ["keyword", "storage", "keyword.operator.new", "keyword.operator.expression", "keyword.control", "variable.language"], settings: { foreground: "var(--tk-keyword)" } },
     { scope: ["keyword.operator", "punctuation"], settings: { foreground: FG } },
-    { scope: ["string", "string.template", "punctuation.definition.string", "markup.inline.raw"], settings: { foreground: "#0A3069" } },
-    { scope: ["constant", "constant.numeric", "constant.language", "support.constant", "variable.other.constant.property"], settings: { foreground: "#0550AE" } },
-    { scope: ["entity.name.function", "support.function", "meta.function-call entity.name.function"], settings: { foreground: "#953800" } },
-    { scope: ["entity.name.type", "entity.name.class", "support.type", "support.class", "entity.other.inherited-class", "entity.name.tag", "meta.object-literal.key", "support.type.property-name", "entity.name.namespace"], settings: { foreground: "#1B6E7A" } },
-    { scope: ["markup.heading"], settings: { foreground: "#0550AE", fontStyle: "bold" } },
+    { scope: ["string", "string.template", "punctuation.definition.string", "markup.inline.raw"], settings: { foreground: "var(--tk-string)" } },
+    { scope: ["constant", "constant.numeric", "constant.language", "support.constant", "variable.other.constant.property"], settings: { foreground: "var(--tk-const)" } },
+    { scope: ["entity.name.function", "support.function", "meta.function-call entity.name.function"], settings: { foreground: "var(--tk-func)" } },
+    { scope: ["entity.name.type", "entity.name.class", "support.type", "support.class", "entity.other.inherited-class", "entity.name.tag", "meta.object-literal.key", "support.type.property-name", "entity.name.namespace"], settings: { foreground: "var(--tk-type)" } },
+    { scope: ["markup.heading"], settings: { foreground: "var(--tk-const)", fontStyle: "bold" } },
   ],
 };
 
@@ -53,7 +53,7 @@ export class Highlight {
 
   /** Palette index of a colour and Shiki font style (bit 1 = italic). */
   private style(c: string | undefined, fontStyle: number | undefined): number {
-    const color = (c ?? FG).toUpperCase();
+    const color = c ?? FG;
     const italic = ((fontStyle ?? 0) & 1) === 1;
     const k = `${color}|${italic ? 1 : 0}`;
     let i = this.styleIdx.get(k);

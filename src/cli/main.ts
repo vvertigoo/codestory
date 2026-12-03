@@ -23,7 +23,7 @@ async function main(argv: string[]): Promise<number> {
     case "open": {
       if (pos.length > 1) break;
       const pi = rest.indexOf("--port");
-      const port = pi >= 0 ? Number(rest[pi + 1]) : 0;
+      const port = pi >= 0 ? Number(rest[pi + 1]) : undefined;
       if (pi >= 0 && !Number.isInteger(port)) break;
       await open(pos[0], port, !flags.has("--no-browser"));
       return -1; // keep serving

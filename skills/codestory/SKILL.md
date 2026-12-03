@@ -18,7 +18,7 @@ codestory turns a git diff into a review directory. Two files in it are written 
 1. **Prepare.** `codestory prepare <base> <head>` prints the review directory, `<dir>` below. It contains the diff, `PROMPT.md` and `REVIEW.md`. Add `--no-run` when the user does not want the code of the diff executed, or when you do not trust it.
 2. **Review.** Read `<dir>/REVIEW.md` and follow it to the end. It ends with `codestory validate <dir> --review`, which must exit 0.
 3. **Story.** Read `<dir>/PROMPT.md` and follow it to the end. It ends with `codestory validate <dir>`, which must exit 0.
-4. **Show.** `codestory open <dir>` serves the viewer on `127.0.0.1` until it is stopped, so start it in the background. It prints the URL. Add `--no-browser` when there is no desktop to open a browser on, and `--port <n>` for a fixed port.
+4. **Show.** `codestory open <dir>` serves the viewer on `127.0.0.1` until it is stopped, so start it in the background. It prints the URL. Add `--no-browser` when there is no desktop to open a browser on, and `--port <n>` for a port other than the default 7421.
 5. **Report** to the user: the verdict, each finding with its priority, title and `file:lines`, every check that failed or was not run, and the viewer URL.
 
 The reviewer must not have read `story.json`: an explanation of the change makes a reviewer stop doubting it. With subagents, give step 2 and step 3 to two of them at the same time; each needs only `<dir>` and the name of its file. Alone, do the steps in the order above.
