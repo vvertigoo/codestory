@@ -226,6 +226,8 @@ describe("server", () => {
   });
 });
 
+const ADD_HEAD = /git worktree add --detach \S+\/head /;
+
 describe("prepare", () => {
   test("is idempotent and appends the exclude entry once", () => {
     const r = demoRepo();
@@ -249,7 +251,7 @@ describe("prepare", () => {
       const dir = prepare(r.dir, r.base, r.head);
       const read = (name: string) => readFileSync(join(dir, name), "utf8");
       const first = Object.fromEntries(["REVIEW.md", "review.schema.json", "PROMPT.md", "story.schema.json", "manifest.json", "diff.txt"].map((n) => [n, read(n)]));
-      expect(first["REVIEW.md"]).toContain(`git worktree add --detach `);
+      expect(first["REVIEW.md"]).toMatch(ADD_HEAD);
       expect(first["REVIEW.md"]).toContain(`codestory validate ${dir} --review`);
       expect(first["REVIEW.md"]).not.toMatch(/\{\{|<!--/);
       expect(JSON.parse(first["review.schema.json"]!).title).toBe("codestory review (review.json)");
@@ -261,6 +263,34 @@ describe("prepare", () => {
       expect(noRun).not.toMatch(/worktree|\{\{|<!--/);
       for (const name of ["PROMPT.md", "story.schema.json", "manifest.json", "diff.txt", "review.schema.json"]) expect(read(name)).toBe(first[name]!);
     } finally { r.cleanup(); }
+  });
+
+  test("a linked worktree that is clean at head is reviewed in place; any other checkout gets a head worktree", () => {
+    const r = demoRepo();
+    const wt = `${r.dir}-wt`;
+    try {
+      git(r.dir, ["worktree", "add", "-q", "--detach", wt, r.head]);
+      const review = (cwd: string, run = true) => readFileSync(join(prepare(cwd, r.base, r.head, { run }), "REVIEW.md"), "utf8");
+      const here = review(wt);
+      expect(here).toContain("Do not create another worktree for head");
+      expect(here).not.toMatch(ADD_HEAD);
+      expect(here).toMatch(/git worktree add --detach \S+\/base /);
+      expect(here).not.toMatch(/\{\{|<!--/);
+      // The review directory prepare has just written does not make the worktree dirty.
+      expect(review(wt)).toBe(here);
+      expect(review(wt, false)).not.toMatch(/worktree/);
+
+      writeFileSync(join(wt, "scratch.txt"), "x");
+      expect(review(wt)).toMatch(ADD_HEAD);
+      rmSync(join(wt, "scratch.txt"));
+      writeFileSync(join(wt, "bun.lock"), "edited");
+      expect(review(wt)).toMatch(ADD_HEAD);
+      git(wt, ["checkout", "-q", "--detach", "--force", r.base]);
+      expect(review(wt)).toMatch(ADD_HEAD);
+      // The main checkout is the user's, even when it is clean and at head.
+      expect(git(r.dir, ["rev-parse", "HEAD"])).toBe(r.head);
+      expect(review(r.dir)).toMatch(ADD_HEAD);
+    } finally { rmSync(wt, { recursive: true, force: true }); r.cleanup(); }
   });
 
   test("validate reads story.json or, with --review, review.json; neither affects the other", () => {

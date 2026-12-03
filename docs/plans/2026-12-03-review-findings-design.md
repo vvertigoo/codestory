@@ -77,6 +77,8 @@ On by default (user decision). `REVIEW.md` names one deterministic directory **o
 
 Rejected locations: the user's working tree (may be dirty or on another branch; prompt rule 3), and a worktree under `.codestory/` (the main checkout's test runner, type checker, linter, and file watchers would crawl a second copy of the repository).
 
+Amendment (user decision, 2026-12-03): when `prepare` runs inside a linked git worktree that is checked out at exactly `<head>` with nothing modified or untracked, `REVIEW.md` tells the agent to run the checks in that worktree and not to create a head worktree. The agent re-checks `HEAD` and `git status --porcelain` before running anything, and runs `prepare` again if either changed; the base worktree for failing checks is still a throwaway one in the temp directory. The main checkout never qualifies. `REVIEW.md` therefore depends on the state of the checkout `prepare` runs in, in addition to the SHAs and flags.
+
 ### Format: `codestory-review/1`
 
 ```json
@@ -162,6 +164,7 @@ It calls validator output "validation errors", never "findings", so the word has
 | Scope | Findings become a second, optional artifact | Keep "Finding bugs" a Non-Goal | User request. The story itself still finds nothing; the Non-Goal now applies to `story.json` only. |
 | Where the review lives | `review.json` + `REVIEW.md`, second agent | Section in `story.json`; same prompt, two files | User decision. Fresh context for the reviewer, independent regeneration, story stays `codestory/2`. |
 | Execution | Throwaway worktree at head, on by default, `--no-run` to disable | Opt-in `--run`; working tree when clean and at head; never execute | User decision. Verification on the exact SHA regardless of what is checked out. |
+| Head already checked out | Reuse a linked worktree that is clean and at head | Always create a second worktree; reuse the main checkout too | User decision. An agent started in a per-PR worktree has the code and its installed dependencies; a second copy costs an install and gains nothing. The main checkout stays off limits. |
 | Worktree location | OS temp directory, deterministic path | Under `.codestory/`; user's working tree | Main-checkout tooling would crawl a nested copy; the working tree is off limits by rule 3. |
 | Placement | Inline under the anchored lines + overview block | Card header next to "Pay attention"; separate "Review" group with arrows | User decision. Keeps finding and code one thing; no second place to read. |
 | Anchor | `file` + `lines`, must touch a changed line | Node ID + line (as edges); hunk ID | Works with no story, survives story regeneration, and is what omp's reviewer emits. |
