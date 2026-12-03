@@ -39,7 +39,9 @@ The two agents do not depend on each other and can run at the same time. The rev
 
 **The default review prompt tells the agent to install and run the PR's code**, with your user's privileges. It runs in a temporary git worktree outside the repository that the agent creates and removes. The exception: when `prepare` is run inside a linked git worktree (`git worktree add`) that is clean and checked out at `<head>`, the code is already there, so the prompt tells the agent to run the checks in that worktree and not to create another one. On a PR you do not trust, either run the agent in a sandbox, or use `codestory prepare <base> <head> --no-run`: that prompt tells the agent to review by reading only. codestory itself never runs anything from the diff or from `review.json`.
 
-Review progress is saved in `state.json` in the review directory.
+Review progress is saved in `state.json` in the review directory: the lines marked reviewed, your decision on each finding (Agree, Disagree, Later), the attention points you checked, and your own notes. To write a note on a changed line, hover the line and press `+` in the gutter. Enter saves the note, Shift+Enter starts a new line, and Escape cancels.
+
+After the last card comes the **wrap-up**. It lists the cards not reviewed yet, the findings grouped by your decision, the attention points not checked, and your notes. **Copy as Markdown** copies a summary for the PR: the agreed findings and your notes. Marking a card reviewed first goes to any undecided P0 or P1 finding on it.
 
 **Export** in the viewer's control strip downloads the page as one HTML file, `codestory-<base>-<head>.html`, to share with people who do not run codestory. It holds the story, the findings and the full text of every file shown, opens from disk with no network access, and is read-only: it has no review marks and no progress.
 
@@ -60,6 +62,8 @@ ln -s "$PWD/skills/codestory" ~/.claude/skills/codestory
 | → / PageDown, ← / PageUp | Next / previous card or page |
 | R | Mark the current card reviewed and move on |
 | U | Next unreviewed card |
+| A / D / L | Agree, disagree, or later on the current finding, then go to the next undecided one |
+| End | The wrap-up |
 | N / Shift+N | Next / previous review finding |
 | Backspace | Back to where you were before the last jump |
 | F | Fit everything |

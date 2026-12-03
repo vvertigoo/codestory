@@ -1,16 +1,32 @@
 // The markup of the canvas. Everything it shows comes from App.renderVals().
 
-import type { CSSProperties, ReactNode } from "react";
+import { type CSSProperties, type ReactNode, useLayoutEffect, useRef } from "react";
 import type { Tok } from "../types.ts";
 
 export type RowV =
-  | { ln: true; cls: string; o: string | number; n: string | number; sg: string; toks: Tok[]; anc: string }
+  /** `add` opens a note editor on this line; null where the reader cannot write one. */
+  | { ln: true; cls: string; o: string | number; n: string | number; sg: string; toks: Tok[]; anc: string; add: (() => void) | null }
   | { hh: true; label: string; adds: number; dels: number; cls: string; btn: string; toggle: (() => void) | null }
   | { gap: true; text: string; act: (() => void) | null }
-  | { note: NoteV };
+  | { note: NoteV }
+  | { rnote: RNoteV }
+  | { editor: EditorV };
 
-/** A review finding as drawn. `cls` carries the priority colour. */
-export type NoteV = { id: string; cls: string; pri: string; basis: string; title: string; body: string; loc: string };
+/**
+ * A review finding as drawn. `cls` carries the priority colour. `dec` names the decision ("" for none); `fold` draws
+ * the finding as one line that `reopen` opens. `decide` is null where nothing can be decided.
+ */
+export type NoteV = {
+  id: string; cls: string; pri: string; basis: string; title: string; body: string; loc: string;
+  dec: string; fold: boolean; reopen: () => void;
+  decide: { label: string; on: boolean; act: () => void }[] | null;
+};
+
+/** One of the reader's notes. */
+export type RNoteV = { id: string; text: string; loc: string; edit: () => void; del: () => void };
+
+/** The note editor. `id` makes React start a new one for another anchor. `resized` reports a change of its height. */
+export type EditorV = { id: string; initial: string; save: (text: string) => void; cancel: () => void; resized: () => void };
 
 export type ReviewV =
   | { state: "none" }
@@ -19,13 +35,26 @@ export type ReviewV =
     state: "ok"; verdict: string; verdictCls: string; summary: string;
     /** `unrun`: the reviewer ran nothing. `passed`: commands shown on one line. */
     checks: { cls: string; label: string; command: string; at: string; notes: string[] }[]; passed: string[]; unrun: boolean;
-    findings: { id: string; cls: string; pri: string; title: string; loc: string; go: () => void }[];
+    findHead: string;
+    findings: { id: string; cls: string; pri: string; title: string; loc: string; dec: string; go: () => void }[];
   };
+
+/** The wrap-up card. `finds` is null without a valid review. */
+export type WrapV = {
+  cls: string; farLine: string; line: string;
+  unrev: { id: string; title: string; go: () => void }[];
+  finds: { head: string; items: { id: string; cls: string; pri: string; title: string; loc: string; go: () => void }[] }[] | null;
+  attn: { key: string; text: string; card: string; go: () => void }[];
+  notes: { id: string; text: string; loc: string; go: () => void }[];
+  md: string; copy: () => void; copyLabel: string;
+};
 
 export type FileV = { path: string; note: string; adds: number; dels: number; ws: string; hasStat: boolean; rows: RowV[] };
 
 export type CardV = {
-  id: string; cls: string; kindLabel: string; title: string; why: string; attn: string[];
+  id: string; cls: string; kindLabel: string; title: string; why: string;
+  /** `toggle` is null where nothing can be checked. */
+  attn: { key: string; text: string; on: boolean; toggle: (() => void) | null }[];
   hasStats: boolean; adds: number; dels: number; isCtx: boolean; ctxRange: string;
   /** `toggle` is null where nothing can be marked. */
   go: () => void; toggle: (() => void) | null; done: boolean; rvLabel: string; partial: string;
@@ -33,6 +62,8 @@ export type CardV = {
   foldable: boolean; foldBelow: boolean; files: FileV[]; foldText: string; foldBtn: string; fold: () => void; farMeta: string;
   /** Findings drawn above the fold bar: all of the card's, while it is folded. */
   notes: NoteV[]; farFind: string; farFindCls: string;
+  /** The reader's notes drawn above the fold bar, as `notes`. */
+  rnotes: RNoteV[]; editor: EditorV | null; farNotes: string;
 };
 
 export type StepV = { n: number; title: string; text: string; first: string; cls: string; go: () => void };
@@ -53,6 +84,8 @@ export type ViewProps = {
     steps: { n: number; title: string; cls: string; go: () => void }[];
   }[];
   rows: { groups: GroupV[] }[];
+  /** Null on an exported page. */
+  wrap: WrapV | null;
   arrows: ArrowV[];
   pctW: string; progText: string; progCards: string; posText: string; posTitle: string; pageText: string;
   markLabel: string; markCls: string;
@@ -89,23 +122,88 @@ const LegendItem = ({ kind, children, dot }: { kind: string; children: ReactNode
 
 /** One finding. Text only: the body goes through Prose, the rest is plain text nodes. */
 function Note({ n }: { n: NoteV }) {
+  if (n.fold) {
+    return (
+      <button className={"note nfold " + n.cls} data-note={n.id} onClick={n.reopen} title="Show the finding">
+        <span className="np">{n.pri}</span><span className="ndec">{n.dec}</span><b className="ntitle">{n.title}</b>
+      </button>
+    );
+  }
   return (
     <div className={"note " + n.cls} data-note={n.id}>
       <div className="nhead"><span className="np">{n.pri}</span><span className="nbasis">{n.basis}</span><b className="ntitle">{n.title}</b></div>
       <p className="nbody"><Prose text={n.body} /></p>
-      <code className="nloc">{n.loc}</code>
+      <div className="nfoot">
+        <code className="nloc">{n.loc}</code>
+        {n.decide && (
+          <span className="ndecide">
+            {n.decide.map((d) => <button key={d.label} aria-pressed={d.on} onClick={d.act}>{d.label}</button>)}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** One of the reader's notes. The text goes through Prose. */
+function RNote({ r }: { r: RNoteV }) {
+  return (
+    <div className="rnote" data-rnote={r.id}>
+      <p className="rtext"><Prose text={r.text} /></p>
+      <div className="rfoot">
+        <code className="nloc">{r.loc}</code>
+        <button onClick={r.edit}>Edit</button>
+        <button onClick={r.del}>Delete</button>
+      </div>
+    </div>
+  );
+}
+
+/** The note editor: an uncontrolled textarea, so typing renders nothing but itself. */
+function Editor({ e }: { e: EditorV }) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const h = useRef(0);
+  const fit = () => {
+    const t = ref.current;
+    if (!t) return;
+    t.style.height = "auto";
+    t.style.height = `${t.scrollHeight}px`;
+    if (t.scrollHeight !== h.current) { h.current = t.scrollHeight; e.resized(); }
+  };
+  useLayoutEffect(() => {
+    const t = ref.current;
+    if (!t) return;
+    t.focus({ preventScroll: true });
+    t.setSelectionRange(t.value.length, t.value.length);
+    fit();
+  }, []);
+  const key = (k: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (k.key === "Enter" && !k.shiftKey) { k.preventDefault(); e.save(k.currentTarget.value); }
+    else if (k.key === "Escape") { k.preventDefault(); e.cancel(); }
+  };
+  return (
+    <div className="rnote redit">
+      <textarea ref={ref} defaultValue={e.initial} maxLength={1000} rows={2} onInput={fit} onKeyDown={key} aria-label="Note" placeholder="Note on this line" />
+      <div className="rfoot">
+        <span className="rhint">Enter saves · Shift+Enter new line · Escape cancels</span>
+        <button onClick={() => e.save(ref.current?.value ?? "")}>Save</button>
+        <button onClick={e.cancel}>Cancel</button>
+      </div>
     </div>
   );
 }
 
 function Row({ r, palette }: { r: RowV; palette: CSSProperties[] }) {
   if ("note" in r) return <Note n={r.note} />;
+  if ("rnote" in r) return <RNote r={r.rnote} />;
+  if ("editor" in r) return <Editor key={r.editor.id} e={r.editor} />;
   if ("ln" in r) {
     return (
       <div className={"ln " + r.cls} data-anc={r.anc || undefined}>
         <span className="no">{r.o}</span>
         <span className="no">{r.n}</span>
         <span className="sg" title={r.sg === "~" ? "Only whitespace changed on this line; not counted as a change" : undefined}>{r.sg}</span>
+        {r.add && <button className="nadd" onClick={r.add} aria-label="Write a note on this line" title="Write a note on this line">+</button>}
         <span className="tx">{r.toks.map((t, i) => (t[0] < 0
           ? <span key={i} className={t[2] ? "w e" : "w"}>{t[1]}</span>
           : <span key={i} className={t[2] ? "e" : undefined} style={palette[t[0]]}>{t[1]}</span>))}</span>
@@ -134,6 +232,7 @@ function Card({ c, palette }: { c: CardV; palette: CSSProperties[] }) {
         <div className="cfar-t">{c.title}</div>
         {c.done && <div className="cfar-d">✓ Reviewed</div>}
         {c.farFind && <div className={"cfar-f " + c.farFindCls}>{c.farFind}</div>}
+        {c.farNotes && <div className="cfar-n">{c.farNotes}</div>}
       </div>
       <header className="chead">
         <span className="kind">{c.kindLabel}</span>
@@ -150,14 +249,21 @@ function Card({ c, palette }: { c: CardV; palette: CSSProperties[] }) {
       </header>
       {c.why && <p className="why"><Prose text={c.why} /></p>}
       {c.attn.map((a, i) => (
-        <div className="attn" key={i}>
+        <div className={a.on ? "attn on" : "attn"} key={i}>
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M8 1.8l6.4 11.4H1.6z" /><path d="M8 6.3v3.2" /><path d="M8 11.6v.1" />
           </svg>
-          <span><b>Pay attention:</b> <Prose text={a} /></span>
+          <span className="attx"><b>Pay attention:</b> <Prose text={a.text} /></span>
+          {a.toggle && <button className="achk" aria-pressed={a.on} onClick={a.toggle}>{a.on ? <Check /> : <span className="box" />}Checked</button>}
         </div>
       ))}
       {c.notes.length > 0 && <div className="cnotes">{c.notes.map((n) => <Note key={n.id} n={n} />)}</div>}
+      {(c.rnotes.length > 0 || c.editor) && (
+        <div className="cnotes">
+          {c.rnotes.map((r) => <RNote key={r.id} r={r} />)}
+          {c.editor && <Editor key={c.editor.id} e={c.editor} />}
+        </div>
+      )}
       {c.foldable && !c.foldBelow && (
         <div className="foldbar"><span>{c.foldText}</span><button onClick={c.fold}>{c.foldBtn}</button></div>
       )}
@@ -223,6 +329,56 @@ function Group({ g, palette }: { g: GroupV; palette: CSSProperties[] }) {
             </div>
           </div>
         ))}
+      </div>
+    </section>
+  );
+}
+
+/** The last stop of a live review: what is left, what was decided, and the text for the forge. */
+function Wrap({ w }: { w: WrapV }) {
+  return (
+    <section className={"card wrap " + w.cls} data-card="wrapup">
+      <div className="cfar" aria-hidden="true">
+        <div className="cfar-t">Wrap-up</div>
+        <div className="cfar-m">{w.farLine}</div>
+      </div>
+      <header className="chead"><span className="kind">Wrap-up</span><span className="ctitle">{w.line}</span></header>
+      <div className="wbody">
+        {w.unrev.length > 0 && (
+          <>
+            <h3 className="ovh">Not reviewed yet</h3>
+            <ul className="wlist">{w.unrev.map((u) => <li key={u.id}><button onClick={u.go}>{u.title}</button></li>)}</ul>
+          </>
+        )}
+        {w.finds?.map((g) => (
+          <div key={g.head}>
+            <h3 className="ovh">{g.head}</h3>
+            <ol className="rvfinds">
+              {g.items.map((f) => (
+                <li key={f.id}>
+                  <button className={"rvf " + f.cls} onClick={f.go}>
+                    <span className="np">{f.pri}</span><span className="rvft">{f.title}</span><code className="nloc">{f.loc}</code>
+                  </button>
+                </li>
+              ))}
+            </ol>
+          </div>
+        ))}
+        {w.attn.length > 0 && (
+          <>
+            <h3 className="ovh">Attention points not checked</h3>
+            <ul className="wlist">{w.attn.map((a, i) => <li key={i}><button onClick={a.go}><Prose text={a.text} /><span className="wcard">{a.card}</span></button></li>)}</ul>
+          </>
+        )}
+        {w.notes.length > 0 && (
+          <>
+            <h3 className="ovh">Your notes</h3>
+            <ul className="wlist">{w.notes.map((n) => <li key={n.id}><button onClick={n.go}><Prose text={n.text} /><code className="nloc">{n.loc}</code></button></li>)}</ul>
+          </>
+        )}
+        <h3 className="ovh">Markdown</h3>
+        <pre className="wmd">{w.md}</pre>
+        <button className="wcopy" onClick={w.copy}>{w.copyLabel}</button>
       </div>
     </section>
   );
@@ -302,15 +458,20 @@ export default function View(v: ViewProps) {
                 {v.review.findings.length === 0
                   ? <p className="rvempty">No findings.</p>
                   : (
-                    <ol className="rvfinds">
-                      {v.review.findings.map((f) => (
-                        <li key={f.id}>
-                          <button className={"rvf " + f.cls} onClick={f.go}>
-                            <span className="np">{f.pri}</span><span className="rvft">{f.title}</span><code className="nloc">{f.loc}</code>
-                          </button>
-                        </li>
-                      ))}
-                    </ol>
+                    <>
+                      <h4 className="rvfh">{v.review.findHead}</h4>
+                      <ol className="rvfinds">
+                        {v.review.findings.map((f) => (
+                          <li key={f.id}>
+                            <button className={"rvf " + f.cls} onClick={f.go}>
+                              <span className="np">{f.pri}</span>
+                              <span className="rvft">{f.title}{f.dec && <span className="ndec">{f.dec}</span>}</span>
+                              <code className="nloc">{f.loc}</code>
+                            </button>
+                          </li>
+                        ))}
+                      </ol>
+                    </>
                   )}
                 {(v.review.checks.length > 0 || v.review.passed.length > 0) && (
                   <ul className="rvchecks">
@@ -366,6 +527,7 @@ export default function View(v: ViewProps) {
                 {row.groups.map((g) => <Group key={g.id} g={g} palette={v.palette} />)}
               </div>
             ))}
+            {v.wrap && <Wrap w={v.wrap} />}
           </div>
         </div>
 
@@ -392,7 +554,7 @@ export default function View(v: ViewProps) {
           <span>{v.posText}{v.pageText && "  ·  " + v.pageText}</span>
         </div>
         <button onClick={v.next} aria-label="Next (right arrow)"><Icon d="M6 3.5L10.5 8 6 12.5" /></button>
-        {!v.readOnly && <button className={v.markCls} onClick={v.markCur}>{v.markLabel} <kbd>R</kbd></button>}
+        {!v.readOnly && v.markLabel && <button className={v.markCls} onClick={v.markCur}>{v.markLabel} <kbd>R</kbd></button>}
         <div className="sep" />
         <button onClick={v.zoomOut} aria-label="Zoom out"><Icon d="M3.5 8h9" /></button>
         <span className="zp">{v.zoom}%</span>
@@ -410,6 +572,7 @@ export default function View(v: ViewProps) {
             <div className="keys">
               <span><kbd>→</kbd> next</span><span><kbd>←</kbd> back</span>
               {!v.readOnly && <><span><kbd>R</kbd> mark reviewed</span><span><kbd>U</kbd> next unreviewed card</span></>}
+              {!v.readOnly && <><span><kbd>A</kbd> <kbd>D</kbd> <kbd>L</kbd> agree, disagree, later on the finding</span><span><kbd>End</kbd> wrap-up</span></>}
               <span><kbd>N</kbd> next finding</span><span><kbd>Shift</kbd> <kbd>N</kbd> previous finding</span>
               <span><kbd>Backspace</kbd> back to before the last jump</span><span><kbd>Home</kbd> overview</span>
               <span><kbd>F</kbd> fit all</span><span><kbd>+</kbd> <kbd>−</kbd> zoom</span><span><kbd>?</kbd> this panel</span>

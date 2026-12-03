@@ -19,10 +19,14 @@ export type ViewFile = {
 };
 export type CardKind = "logic" | "interface" | "data" | "test" | "config" | "docs" | "mechanical" | "context" | "uncovered";
 export type ViewCard = {
-  id: string; group: string; kind: CardKind; title: string; why: string; attention: string[];
+  id: string; group: string; kind: CardKind; title: string; why: string;
+  /** `key` identifies the item in `checked`. */
+  attention: { key: string; text: string }[];
   folded: boolean; markKeys: string[]; files: ViewFile[];
   /** Review findings shown on this card. */
   notes: ViewNote[];
+  /** The reader's own notes on lines this card owns. */
+  reader: ViewReaderNote[];
 };
 /** Caption of one story step. `n` runs 1..N across the story in tour order. */
 export type ViewStep = { n: number; title: string; text: string };
@@ -34,7 +38,8 @@ export type End = { card: string; path?: string; line?: number; side?: "old" | "
 export type ViewArrow = { id: string; kind: ArrowKind; label?: string; from: End; to: End };
 /** A review finding placed on a card. `row` is the unified row index it is drawn after; -1 = under the file header. */
 export type ViewNote = {
-  id: string; priority: 0 | 1 | 2 | 3; basis: "reproduced" | "traced"; title: string; body: string;
+  /** `key` is stable across builds and identifies the finding in `decisions`. */
+  id: string; key: string; priority: 0 | 1 | 2 | 3; basis: "reproduced" | "traced"; title: string; body: string;
   path: string; lines?: [number, number]; side: "old" | "new"; row: number;
 };
 /**
@@ -65,7 +70,29 @@ export type ViewData = {
   cards: ViewCard[];
   arrows: ViewArrow[];
   reviewed: string[];
+  decisions: Record<string, Decision>;
+  checked: string[];
   review: ViewReview;
 };
 /** A view with every row of every file a card can unfold or expand to, by path: a page that needs no server. */
 export type Snapshot = { view: ViewData; rows: Record<string, Row[]> };
+
+/** The reader's answer to a finding. */
+export type Decision = "agree" | "disagree" | "later";
+/** A note the reader wrote on a changed line. */
+export type ReaderNote = { id: string; path: string; side: "old" | "new"; line: number; text: string };
+/** A reader's note placed on a card: `row` is the unified row index of its line. */
+export type ViewReaderNote = ReaderNote & { row: number };
+/** state.json as read. */
+export type State = { reviewed: string[]; decisions: Record<string, Decision>; checked: string[]; notes: ReaderNote[] };
+/** Body of `PUT /api/state`. Keys it does not name are left as they are. */
+export type StatePatch = {
+  /** Replaces the whole set. */
+  reviewed?: string[];
+  /** By finding key; null removes. */
+  decisions?: Record<string, Decision | null>;
+  /** By attention key. */
+  checked?: Record<string, boolean>;
+  /** By note id; null deletes, an existing id is replaced. */
+  notes?: Record<string, Omit<ReaderNote, "id"> | null>;
+};

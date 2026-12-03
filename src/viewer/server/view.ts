@@ -5,7 +5,8 @@ import { type Coverage, type Finding, coverage, indexHunks, placementKey } from 
 import type { Report } from "../../format/report.ts";
 import type { ReportLoad } from "../../format/review.ts";
 import type { Story } from "../../format/story.ts";
-import type { Block, CardKind, FileNote, Row, Snapshot, Tok, ViewArrow, ViewCard, ViewCheck, ViewCol, ViewData, ViewFile, ViewGroup, ViewNote, ViewReview } from "../types.ts";
+import { createHash } from "node:crypto";
+import type { Block, CardKind, FileNote, Row, Snapshot, Tok, ViewArrow, ViewCard, ViewCheck, ViewCol, ViewData, ViewFile, ViewGroup, ViewNote, ViewReview, State } from "../types.ts";
 import type { Span } from "./intraline.ts";
 import { packRows } from "./layout.ts";
 import type { FileData, Source } from "./source.ts";
@@ -15,6 +16,14 @@ export const PAD_ROWS = 3;
 const MAX_COL = 3;
 
 const UNACCOUNTED = "unaccounted";
+
+/** A key that stays the same while its parts do: the first 16 hex characters of SHA-256 over their JSON array. */
+export function stableKey(parts: string[]): string {
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 16);
+}
+
+/** Attention items as the card shows them. Until they can be anchored, an item is keyed by its text alone. */
+const attentionOf = (items: string[] | undefined) => (items ?? []).map((text) => ({ key: stableKey(["", "", "", text]), text }));
 
 /** Owner key of a changed row, or undefined for context rows. */
 type KeyOf = (f: ManifestFile, d: FileData, i: number) => string | undefined;
@@ -179,7 +188,7 @@ export type BuildInput = {
   story: Story | null;
   findings: Finding[];
   report: ReportLoad;
-  reviewed: string[];
+  state: State;
   src: Source;
 };
 
@@ -257,7 +266,7 @@ function placeNotes(report: Report, m: Manifest, src: Source, cards: ViewCard[],
     card ??= order.map((id) => byId.get(id)).find((c) => c && c.kind !== "context" && c.files.some((v) => v.path === fd.file));
     if (!card) return;
     const note: ViewNote = {
-      id: `n${i}`, priority: fd.priority as ViewNote["priority"], basis: fd.basis, title: fd.title, body: fd.body,
+      id: `n${i}`, key: stableKey([fd.file, side, fd.lines ?? "", fd.title]), priority: fd.priority as ViewNote["priority"], basis: fd.basis, title: fd.title, body: fd.body,
       path: fd.file, ...(lines ? { lines } : {}), side, row,
     };
     card.notes.push(note);
@@ -268,7 +277,25 @@ function placeNotes(report: Report, m: Manifest, src: Source, cards: ViewCard[],
     .map((p) => p.note.id);
 }
 
-export function buildView({ manifest: m, story, findings, report, reviewed, src }: BuildInput): ViewData {
+/**
+ * Puts each of the reader's notes on the card that owns its line, as findings are placed: the `+` (new side) or `-`
+ * (old side) row with that number. A note on any other line is on no card.
+ */
+function placeReaderNotes(notes: State["notes"], m: Manifest, src: Source, cards: ViewCard[], keyOf: KeyOf) {
+  for (const n of notes) {
+    const f = m.files.find((x) => x.path === n.path);
+    const d = f && src.file(n.path);
+    if (!d) continue;
+    const sign = n.side === "new" ? "+" : "-";
+    const row = d.rows.findIndex((r, i) => r.sign === sign && r[n.side] === n.line && !d.ws.has(i));
+    if (row < 0) continue;
+    const key = keyOf(f, d, row);
+    const card = key === undefined ? undefined : cards.find((c) => c.markKeys.includes(key));
+    card?.reader.push({ ...n, row });
+  }
+}
+
+export function buildView({ manifest: m, story, findings, report, state, src }: BuildInput): ViewData {
   const errors = findings.filter((f) => f.code.startsWith("E_"));
   const storyMode = !!story && errors.every((f) => f.code === "E_NOT_PLACED");
 
@@ -282,7 +309,7 @@ export function buildView({ manifest: m, story, findings, report, reviewed, src 
   const uncoveredCard = (id: string, f: ManifestFile, keys: Set<string>, keyOf: KeyOf, why: string): ViewCard => {
     const vf = changedFileView(f, src.file(f.path), keys, keyOf);
     return {
-      id, group: UNACCOUNTED, kind: "uncovered", title: f.path, why, attention: [], notes: [],
+      id, group: UNACCOUNTED, kind: "uncovered", title: f.path, why, attention: [], notes: [], reader: [],
       folded: allLazy([f]), markKeys: vf.blocks.flatMap((b) => b.keys), files: [vf],
     };
   };
@@ -351,12 +378,12 @@ export function buildView({ manifest: m, story, findings, report, reviewed, src 
             vf.blocks.push(block);
             vf.segments = segmentsFor(mf, d, vf.blocks, keyOf);
           }
-          cards.push({ id: n.id, group: c.id, kind: "context", title: n.title, why: n.why, attention: n.attention ?? [], folded: false, markKeys: [`ctx:${n.id}`], files, notes: [] });
+          cards.push({ id: n.id, group: c.id, kind: "context", title: n.title, why: n.why, attention: attentionOf(n.attention), folded: false, markKeys: [`ctx:${n.id}`], files, notes: [], reader: [] });
         } else {
           const { keys, files, views } = filesOf(byOwner.get(`n:${n.id}`) ?? []);
           cards.push({
-            id: n.id, group: c.id, kind: n.kind, title: n.title, why: n.why, attention: n.attention ?? [],
-            folded: n.kind === "mechanical" || allLazy(files), markKeys: [...keys], files: views, notes: [],
+            id: n.id, group: c.id, kind: n.kind, title: n.title, why: n.why, attention: attentionOf(n.attention),
+            folded: n.kind === "mechanical" || allLazy(files), markKeys: [...keys], files: views, notes: [], reader: [],
           });
         }
         order.push(id);
@@ -381,7 +408,7 @@ export function buildView({ manifest: m, story, findings, report, reviewed, src 
       const title = files.map((f) => f.path).join(", ");
       cards.push({
         id, group: UNACCOUNTED, kind: "uncovered", title: title.length > 80 ? title.slice(0, 79) + "…" : title,
-        why: u.reason, attention: [], folded: allLazy(files), markKeys: [...keys], files: views, notes: [],
+        why: u.reason, attention: [], folded: allLazy(files), markKeys: [...keys], files: views, notes: [], reader: [],
       });
       unIds.push(id);
     });
@@ -410,6 +437,8 @@ export function buildView({ manifest: m, story, findings, report, reviewed, src 
         notes: placeNotes(report.report, m, src, cards, order, cardKeyOf),
       };
 
+  placeReaderNotes(state.notes, m, src, cards, cardKeyOf);
+
   const adds = m.files.reduce((s, f) => s + fileAdds(f), 0), dels = m.files.reduce((s, f) => s + fileDels(f), 0);
   const ov = storyMode ? story!.overview : null;
   return {
@@ -427,12 +456,14 @@ export function buildView({ manifest: m, story, findings, report, reviewed, src 
     order,
     cards,
     arrows,
-    reviewed,
+    reviewed: state.reviewed,
+    decisions: state.decisions,
+    checked: state.checked,
     review,
   };
 }
 
-type RowsInput = Omit<BuildInput, "reviewed" | "report">;
+type RowsInput = Omit<BuildInput, "state" | "report">;
 
 /** Owner keys of rows outside buildView, the same as inside it. */
 function rowKeyOf({ manifest: m, story, findings }: RowsInput): KeyOf {
@@ -448,9 +479,9 @@ export function fileRowsFor(input: RowsInput, path: string, from: number, to: nu
   return rowsOf(f, d, from, to, rowKeyOf(input));
 }
 
-/** The view for an exported page: all rows travel with it, and nobody's review marks do. */
-export function buildSnapshot(input: Omit<BuildInput, "reviewed">): Snapshot {
-  const view = buildView({ ...input, reviewed: [] });
+/** The view for an exported page: all rows travel with it, and nobody's review marks, decisions or notes do. */
+export function buildSnapshot(input: Omit<BuildInput, "state">): Snapshot {
+  const view = buildView({ ...input, state: { reviewed: [], decisions: {}, checked: [], notes: [] } });
   const keyOf = rowKeyOf(input);
   const changed = new Map(input.manifest.files.map((f) => [f.path, f]));
   // A Map, so that no path can collide with a property of Object.prototype.

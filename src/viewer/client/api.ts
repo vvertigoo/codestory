@@ -1,4 +1,4 @@
-import type { Row, ViewData } from "../types.ts";
+import type { Row, StatePatch, ViewData } from "../types.ts";
 
 export async function fetchView(): Promise<ViewData> {
   const r = await fetch("/api/view");
@@ -14,8 +14,8 @@ export async function fetchRows(path: string, from: number, to: number): Promise
 }
 
 let pending: Promise<unknown> = Promise.resolve();
-/** Sends the full review set; requests are serialised so the last write wins. */
-export function putState(reviewed: string[]): void {
-  const body = JSON.stringify({ reviewed });
+/** Sends a change to state.json; requests are serialised so they apply in order. */
+export function putState(patch: StatePatch): void {
+  const body = JSON.stringify(patch);
   pending = pending.then(() => fetch("/api/state", { method: "PUT", headers: { "content-type": "application/json" }, body })).catch((e) => console.error(e));
 }

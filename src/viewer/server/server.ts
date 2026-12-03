@@ -6,7 +6,7 @@ import type { Finding } from "../../format/refs.ts";
 import type { Story } from "../../format/story.ts";
 import { exportHtml } from "./export.ts";
 import { Source } from "./source.ts";
-import { readState, writeState } from "./state.ts";
+import { parsePatch, patchState, readState } from "./state.ts";
 import { buildSnapshot, buildView, fileRowsFor } from "./view.ts";
 
 type Asset = { body: Blob; type: string };
@@ -71,7 +71,7 @@ export async function startServer(dirArg: string, port = 0): Promise<Started> {
       try {
         if (url.pathname === "/api/view" && req.method === "GET") {
           const { story, findings, report } = await current();
-          return json(buildView({ manifest: r.manifest, story, findings, report, reviewed: readState(r.dir), src }));
+          return json(buildView({ manifest: r.manifest, story, findings, report, state: readState(r.dir), src }));
         }
         if (url.pathname === "/api/rows" && req.method === "GET") {
           const path = url.searchParams.get("path") ?? "";
@@ -90,9 +90,11 @@ export async function startServer(dirArg: string, port = 0): Promise<Started> {
           });
         }
         if (url.pathname === "/api/state" && req.method === "PUT") {
-          const body = (await req.json()) as { reviewed?: unknown };
-          if (!Array.isArray(body.reviewed) || !body.reviewed.every((k) => typeof k === "string")) return json({ error: "expected {reviewed: string[]}" }, 400);
-          writeState(r.dir, body.reviewed as string[]);
+          let body: unknown;
+          try { body = await req.json(); } catch { return json({ error: "expected a JSON object" }, 400); }
+          const patch = parsePatch(body);
+          if (typeof patch === "string") return json({ error: patch }, 400);
+          patchState(r.dir, patch);
           return json({ ok: true });
         }
         const a = req.method === "GET" ? client.files.get(url.pathname) : undefined;

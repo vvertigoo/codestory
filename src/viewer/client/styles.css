@@ -322,3 +322,49 @@ kbd{display:inline-block;min-width:18px;padding:1px 5px;border:1px solid var(--b
 .strip .seg button{min-height:30px;border-radius:8px;color:var(--fg2)}
 .strip .seg button:hover{color:var(--fg)}
 .strip .seg button[aria-pressed="true"]{background:var(--surface);border-color:var(--border);color:var(--fg)}
+
+/* decisions on findings */
+.nfoot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+.ndecide{display:flex;gap:4px}
+.ndecide button,.achk,.rfoot button,.wcopy{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:0 10px;border-radius:7px;border:1px solid var(--border);background:var(--control);font:500 12px Inter,system-ui,sans-serif;color:var(--fg2);cursor:pointer}
+.ndecide button:hover,.achk:hover,.rfoot button:hover,.wcopy:hover{border-color:var(--faint)}
+.ndecide button[aria-pressed="true"]{background:var(--fc);border-color:var(--fc);color:var(--on-solid)}
+.note.nfold{display:flex;align-items:baseline;gap:8px;width:100%;text-align:left;cursor:pointer;padding-top:6px;padding-bottom:6px}
+.note.nfold:hover{background:color-mix(in srgb,var(--fc) 12%,var(--surface))}
+.ndec{flex:none;font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--fg2)}
+.rvft .ndec{margin-left:8px}
+.note.ndis,.rvf.ndis{opacity:.55}
+.rvfh{margin:0 0 6px;font-size:12px;font-weight:600;color:var(--muted)}
+/* attention: checked */
+.attx{flex:1 1 auto;min-width:0}
+.achk{flex:none;margin:-4px -4px -4px 0}
+.achk svg{width:13px;height:13px}
+.achk .box{width:12px;height:12px;border:1.5px solid var(--faint);border-radius:3px;box-sizing:border-box}
+.attn.on{opacity:.55}
+.attn.on .achk{background:var(--green-bg);border-color:var(--green-border);color:var(--green-fg)}
+/* the reader's notes: neutral, apart from findings and attention */
+.nadd{display:none;position:absolute;left:80px;top:1px;width:18px;height:18px;padding:0;border:1px solid var(--accent);border-radius:4px;background:var(--surface);font:700 13px/1 'JetBrains Mono',ui-monospace,monospace;color:var(--accent);cursor:pointer}
+.ln:hover .nadd{display:block}
+.rnote{box-sizing:border-box;padding:8px 14px 8px 12px;border-left:4px solid var(--faint);border-top:1px solid var(--border2);border-bottom:1px solid var(--border2);background:var(--surface2);font:400 13.5px/1.5 Inter,system-ui,sans-serif;color:var(--fg);overflow-wrap:anywhere}
+.cnotes .rnote{border-top:0;border-bottom:0}
+.cnotes .rnote+.rnote,.cnotes .note+.rnote{border-top:1px solid var(--border2)}
+.rtext{margin:0 0 6px;white-space:pre-wrap}
+.rfoot{display:flex;align-items:center;gap:6px}
+.rfoot .nloc{flex:1 1 auto}
+.rhint{flex:1 1 auto;font-size:12px;color:var(--muted)}
+.redit textarea{display:block;box-sizing:border-box;width:100%;margin:0 0 6px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface);font:400 13.5px/1.5 Inter,system-ui,sans-serif;color:var(--fg);resize:none;overflow:hidden}
+.redit textarea:focus{outline:2px solid var(--accent);outline-offset:-1px}
+.cfar-n{font-weight:600;font-size:calc(11px * var(--inv));color:var(--muted);margin-top:calc(3px * var(--inv))}
+.far .rnote,.far .rnote *{color:transparent;background:transparent;border-color:transparent}
+.far .rnote{background:var(--far-code)}
+/* wrap-up */
+.card.wrap .chead{padding:16px 20px 8px}
+.wrap .ctitle{cursor:default;font-size:15px}
+.wbody{padding:4px 20px 20px}
+.wbody .ovh{margin-top:16px}
+.wlist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
+.wlist button{display:flex;flex-wrap:wrap;gap:2px 10px;align-items:baseline;width:100%;padding:6px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);text-align:left;font:500 14px/1.4 Inter,system-ui,sans-serif;color:var(--fg);cursor:pointer;overflow-wrap:anywhere}
+.wlist button:hover{border-color:var(--accent)}
+.wcard{font-size:12px;color:var(--muted)}
+.wmd{margin:0 0 10px;padding:12px 14px;border-radius:8px;background:var(--surface2);border:1px solid var(--border2);font:400 12.5px/1.5 'JetBrains Mono',ui-monospace,monospace;color:var(--fg);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;cursor:text}
+.far .wbody,.far .wbody *{color:transparent}

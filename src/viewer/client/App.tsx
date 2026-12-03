@@ -1,9 +1,10 @@
 // Port of the prototype's App.jsx: camera, review state, and view building, driven by ViewData.
 
 import React from "react";
-import type { ArrowKind, Block, End, Row, ViewArrow, ViewCard, ViewCheck, ViewData, ViewFile, ViewGroup, ViewNote } from "../types.ts";
+import type { ArrowKind, Block, Decision, End, Row, ViewArrow, ViewCard, ViewCheck, ViewData, ViewFile, ViewGroup, ViewNote, ViewReaderNote } from "../types.ts";
 import { fetchRows, putState } from "./api.ts";
-import View, { type ArrowV, type CardV, type GroupV, type NoteV, type ReviewV, type RowV, type ViewProps } from "./View.tsx";
+import View, { type ArrowV, type CardV, type EditorV, type GroupV, type NoteV, type ReviewV, type RNoteV, type RowV, type ViewProps, type WrapV } from "./View.tsx";
+import { wrapupMarkdown } from "./wrapup.ts";
 import { type Bezier, bezAt, visibleSpots } from "./curve.ts";
 import { type Settings, THEMES, type Theme, applySettings, saveSettings } from "./settings.ts";
 
@@ -25,13 +26,19 @@ const CHECK_LABEL: Record<ViewCheck["kind"], string> = { introduced: "Introduced
 const CHECK_CLS: Record<ViewCheck["kind"], string> = { introduced: "fail", "fails-head": "fail", already: "fail", fail: "fail", unverified: "", pass: "pass" };
 /** Jumps kept for Backspace. */
 const HIST_MAX = 20;
+const WRAPUP = "wrapup";
+const DECISIONS: { d: Decision; label: string }[] = [{ d: "agree", label: "Agree" }, { d: "disagree", label: "Disagree" }, { d: "later", label: "Later" }];
+const DEC_DONE: Record<Decision, string> = { agree: "Agreed", disagree: "Disagreed", later: "Later" };
+const COPY = "Copy as Markdown";
 
-/** `cur` is the id of the current finding, which is outlined. */
-const noteView = (n: ViewNote, cur: string | null): NoteV => ({
-  id: n.id, cls: `fp${n.priority}${n.id === cur ? " ncur" : ""}`, pri: `P${n.priority}`, basis: n.basis === "reproduced" ? "Reproduced" : "By reading",
-  title: n.title, body: n.body,
-  loc: n.lines ? `${n.path}:${n.lines[0] === n.lines[1] ? n.lines[0] : `${n.lines[0]}-${n.lines[1]}`}${n.side === "old" ? " (old)" : ""}` : n.path,
-});
+const noteLoc = (n: ViewNote) => n.lines ? `${n.path}:${n.lines[0] === n.lines[1] ? n.lines[0] : `${n.lines[0]}-${n.lines[1]}`}${n.side === "old" ? " (old)" : ""}` : n.path;
+const readerLoc = (r: ViewReaderNote) => `${r.path}:${r.line}${r.side === "old" ? " (old)" : ""}`;
+
+/** 8 characters of [a-z0-9] for a new note's id. */
+function newNoteId(): string {
+  const a = "abcdefghijklmnopqrstuvwxyz0123456789";
+  return [...crypto.getRandomValues(new Uint8Array(8))].map((b) => a[b % a.length]).join("");
+}
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
@@ -40,12 +47,23 @@ type Rect = { x: number; y: number; w: number; h: number; hy: number };
 type Geo = { cards: Record<string, Rect>; lines: Record<string, { y: number; h: number }>; notes: Record<string, { y: number; h: number }>; groups: Record<string, Rect>; bounds: Rect };
 type Ext = Record<string, { up: number; down: number }>;
 type Panel = "settings" | "help" | null;
+type OwnNote = ViewReaderNote & { card: string };
+/** Where the note editor is open: the line, and `id` when it edits an existing note. */
+type Editing = { card: string; path: string; side: "old" | "new"; line: number; row: number; id?: string };
 type State = {
   cur: number; page: number; rev: Set<string>; unfold: Record<string, boolean>; ext: Ext; geo: Geo | null; zoom: number; focused: boolean; rowsVer: number; settings: Settings;
   /** The panel open above the control strip. */
   panel: Panel;
   /** The finding last reached with N or from the overview, while its card is the current one. */
   curNote: string | null;
+  /** Decisions by finding key; `openNotes` are decided findings the reader opened again, by finding id. */
+  dec: Record<string, Decision>; openNotes: Set<string>;
+  /** Checked attention points, by key. */
+  checked: Set<string>;
+  /** The reader's notes, each with the card it is on. */
+  own: OwnNote[]; editing: Editing | null;
+  /** The Markdown last passed to the clipboard, and whether that worked. */
+  copied: { md: string; ok: boolean } | null;
 };
 type Anc = Record<string, { kind: string; hot: boolean }>;
 type Curve = { a: ViewArrow; p: Bezier; ang: number; dot: boolean };
@@ -54,6 +72,8 @@ type Props = { data: ViewData; rows?: Record<string, Row[]>; settings: Settings 
 
 export default class App extends React.Component<Props, State> {
   D: ViewData;
+  /** The tour: the cards in order, then the wrap-up on a live page. */
+  order: string[];
   /** An exported page: no server to fetch rows from or save review marks to, so nothing can be marked. */
   readOnly: boolean;
   /** One style object per palette entry, shared by every token. */
@@ -90,11 +110,14 @@ export default class App extends React.Component<Props, State> {
   raf = 0;
   lateT?: number;
   settleT?: number;
+  /** Runs once after the next measure(), when a change of height has reached the geometry. */
+  afterMeasure: (() => void) | null = null;
 
   constructor(props: Props) {
     super(props);
     this.D = props.data;
     this.readOnly = !!props.rows;
+    this.order = this.readOnly ? this.D.order : [...this.D.order, WRAPUP];
     for (const [path, rows] of Object.entries(props.rows ?? {})) this.rows.set(path, rows);
     this.styles = this.D.palette.map((p) => (p.italic ? { color: p.color, fontStyle: "italic" } : { color: p.color }));
     for (const c of this.D.cards) for (const n of c.notes) this.noteById[n.id] = { n, card: c.id };
@@ -106,7 +129,11 @@ export default class App extends React.Component<Props, State> {
       this.groupById[g.id] = g;
       for (const col of g.cols) if (col.step) { this.steps++; for (const id of col.cards) this.stepOf[id] = col.step.n; }
     }
-    this.state = { cur: 0, page: 0, rev: new Set(this.D.reviewed), unfold: {}, ext: {}, geo: null, zoom: 100, focused: false, rowsVer: 0, settings: props.settings, panel: null, curNote: null };
+    this.state = {
+      cur: 0, page: 0, rev: new Set(this.D.reviewed), unfold: {}, ext: {}, geo: null, zoom: 100, focused: false, rowsVer: 0, settings: props.settings, panel: null, curNote: null,
+      dec: { ...this.D.decisions }, openNotes: new Set(), checked: new Set(this.D.checked),
+      own: this.D.cards.flatMap((c) => c.reader.map((r) => ({ ...r, card: c.id }))), editing: null, copied: null,
+    };
   }
 
   putRows(path: string, s: number, rows: Row[]) {
@@ -135,6 +162,8 @@ export default class App extends React.Component<Props, State> {
   };
   onKey = (e: React.KeyboardEvent) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const t = e.target as HTMLElement;
+    if (t.tagName === "TEXTAREA" || t.tagName === "INPUT") return;
     const k = e.key;
     let handled = true;
     if (k === "Escape" && this.state.panel) this.closePanel();
@@ -144,6 +173,10 @@ export default class App extends React.Component<Props, State> {
     else if ((k === "r" || k === "R") && !this.readOnly) this.markCur();
     else if (k === "f" || k === "F") this.fit();
     else if (k === "Home") this.jump(0, 0);
+    else if (k === "End" && !this.readOnly) this.jump(this.order.length - 1, 0);
+    else if ((k === "a" || k === "A") && !this.readOnly) this.decideCur("agree");
+    else if ((k === "d" || k === "D") && !this.readOnly) this.decideCur("disagree");
+    else if ((k === "l" || k === "L") && !this.readOnly) this.decideCur("later");
     else if ((k === "u" || k === "U") && !this.readOnly) this.nextUnreviewed();
     else if (k === "n" || k === "N") this.stepNote(e.shiftKey ? -1 : 1);
     else if (k === "Backspace") this.back();
@@ -155,10 +188,25 @@ export default class App extends React.Component<Props, State> {
   next = () => this.step(1);
   prev = () => this.step(-1);
   markCur = () => {
-    const c = this.byId[this.D.order[this.state.cur]!];
-    if (c) this.setRev(c.markKeys, true);
-    if (this.state.cur < this.D.order.length - 1) this.go(this.state.cur + 1, 0);
+    const c = this.byId[this.order[this.state.cur]!];
+    if (this.order[this.state.cur] === WRAPUP) return;
+    if (c) {
+      const stop = this.blocker(c);
+      if (stop) { this.goNote(stop.id); return; }
+      this.setRev(c.markKeys, true);
+    }
+    if (this.state.cur < this.order.length - 1) this.go(this.state.cur + 1, 0);
   };
+  /** The first P0 or P1 finding of a card that has no decision, in the overview's order: marking the card stops there. */
+  blocker(c: ViewCard): ViewNote | undefined {
+    const rv = this.D.review;
+    if (rv.state !== "ok") return undefined;
+    const id = rv.notes.find((id) => {
+      const x = this.noteById[id]!;
+      return x.card === c.id && x.n.priority <= 1 && !this.state.dec[x.n.key];
+    });
+    return id ? this.noteById[id]!.n : undefined;
+  }
   fit = () => this.doFit(true);
   zoomIn = () => this.zoomBy(1.25);
   zoomOut = () => this.zoomBy(0.8);
@@ -190,7 +238,8 @@ export default class App extends React.Component<Props, State> {
   };
   pdown = (e: PointerEvent) => {
     if (e.button !== 0 && e.button !== 1) return;
-    if ((e.target as Element).closest?.(".strip")) return;
+    // Text can be selected in the Markdown and typed in the editor, so a press there starts no pan.
+    if ((e.target as Element).closest?.(".strip, textarea, input, .wmd")) return;
     if (this.state.panel) this.closePanel();
     if (this.root && document.activeElement !== this.root && !this.root.contains(document.activeElement)) this.root.focus({ preventScroll: true });
     this.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, cx: this.cam.x, cy: this.cam.y, on: false };
@@ -226,6 +275,8 @@ export default class App extends React.Component<Props, State> {
     r.addEventListener("pointerup", this.pup);
     r.addEventListener("pointercancel", this.pup);
     r.addEventListener("click", this.clickCap, true);
+    // The canvas moves by transform only. A browser scrolls the root to show a focused caret; undo that.
+    r.addEventListener("scroll", () => { r.scrollLeft = 0; r.scrollTop = 0; });
     r.focus({ preventScroll: true });
     this.vw = r.clientWidth || 1440; this.vh = r.clientHeight || 900;
     this.ro = new ResizeObserver(() => {
@@ -282,6 +333,8 @@ export default class App extends React.Component<Props, State> {
     w.querySelectorAll<HTMLElement>("[data-group]").forEach((el) => { const p = pos(el); groups[el.getAttribute("data-group")!] = { x: p.x, y: p.y, w: el.offsetWidth, h: el.offsetHeight, hy: 0 }; });
     w.querySelectorAll<HTMLElement>("[data-anc]").forEach((el) => { const k = el.getAttribute("data-anc"); if (!k) return; const p = pos(el); lines[k] = { y: p.y, h: el.offsetHeight }; });
     w.querySelectorAll<HTMLElement>("[data-note]").forEach((el) => { notes[el.getAttribute("data-note")!] = { y: pos(el).y, h: el.offsetHeight }; });
+    // The reader's notes, apart from findings by their prefix.
+    w.querySelectorAll<HTMLElement>("[data-rnote]").forEach((el) => { notes[`r:${el.getAttribute("data-rnote")!}`] = { y: pos(el).y, h: el.offsetHeight }; });
     const heads: Record<string, number> = {};
     w.querySelectorAll<HTMLElement>("[data-step]").forEach((el) => { heads[el.getAttribute("data-step")!] = pos(el).y; });
     this.heads = heads;
@@ -296,13 +349,16 @@ export default class App extends React.Component<Props, State> {
     const str = JSON.stringify(geo);
     if (str !== this.geoStr) { this.geoStr = str; this.geo = geo; this.setState({ geo }); }
     if (!this.centered) { this.centered = true; this.go(this.startAt(), 0, false); } else this.placeLabels();
+    const after = this.afterMeasure;
+    this.afterMeasure = null;
+    after?.();
   }
 
   readS() { return clamp((this.vw - 120) / CARD_W, 0.5, 1.15); }
 
   /** Camera for a card: page `page` of it, or with `at` the window that puts world y `at` mid-screen. */
   camFor(i: number, page: number, at?: number) {
-    const id = this.D.order[i]!;
+    const id = this.order[i]!;
     let R = this.geo?.cards[id];
     if (!R) return null;
     // The first card of a step is framed from its step header, so the caption is read on arrival.
@@ -326,25 +382,29 @@ export default class App extends React.Component<Props, State> {
 
   /** A card that can be marked and is not fully marked yet. */
   unreviewed(i: number) {
-    const c = this.byId[this.D.order[i]!];
+    const c = this.byId[this.order[i]!];
     return !!c && c.markKeys.length > 0 && !this.cardDone(c);
   }
 
-  /** Where a review opens: with marks from an earlier sitting, the first card still to review; else the overview. */
+  /**
+   * Where a review opens: with marks from an earlier sitting, the first card still to review, or the wrap-up when
+   * none is left; else the overview.
+   */
   startAt() {
     if (!this.D.cards.some((c) => c.markKeys.some((k) => this.state.rev.has(k)))) return 0;
-    return Math.max(0, this.D.order.findIndex((_, i) => this.unreviewed(i)));
+    const i = this.order.findIndex((_, i) => this.unreviewed(i));
+    return i >= 0 ? i : this.readOnly ? 0 : this.order.length - 1;
   }
 
   /** `note` makes that finding the current one; without it the current finding stays only while its card does. */
   go(i: number, page: number, anim = true, at?: number, note?: string) {
-    i = clamp(i, 0, this.D.order.length - 1);
+    i = clamp(i, 0, this.order.length - 1);
     const c = this.camFor(i, page, at);
     if (!c) return;
     this.cam = { x: c.x, y: c.y, s: c.s };
     this.apply(anim);
     const st = this.state;
-    const curNote = note ?? (st.curNote && this.noteById[st.curNote]?.card === this.D.order[i] ? st.curNote : null);
+    const curNote = note ?? (st.curNote && this.noteById[st.curNote]?.card === this.order[i] ? st.curNote : null);
     if (i !== st.cur || c.page !== st.page || curNote !== st.curNote) this.setState({ cur: i, page: c.page, curNote });
   }
 
@@ -369,21 +429,59 @@ export default class App extends React.Component<Props, State> {
   /** Moves to the card of a review note, with the note mid-screen. */
   goNote(id: string) {
     const at = this.geo?.notes[id];
-    this.jump(this.D.order.indexOf(this.noteById[id]!.card), 0, at ? at.y + at.h / 2 : undefined, id);
+    this.jump(this.order.indexOf(this.noteById[id]!.card), 0, at ? at.y + at.h / 2 : undefined, id);
   }
 
-  /** The next (or previous) finding in the overview's order. */
+  /** Moves to the card of one of the reader's notes, with the note mid-screen. */
+  goOwn(n: OwnNote) {
+    const at = this.geo?.notes[`r:${n.id}`];
+    this.jump(this.order.indexOf(n.card), 0, at ? at.y + at.h / 2 : undefined);
+  }
+
+  /**
+   * The next (or previous) finding in the overview's order. Without a current finding, N starts at the first
+   * undecided one.
+   */
   stepNote(dir: number) {
     const rv = this.D.review;
     if (rv.state !== "ok") return;
     const at = this.state.curNote ? rv.notes.indexOf(this.state.curNote) : -1;
-    const id = rv.notes[at < 0 ? (dir > 0 ? 0 : rv.notes.length - 1) : at + dir];
+    const first = rv.notes.find((id) => !this.state.dec[this.noteById[id]!.n.key]) ?? rv.notes[0];
+    const id = at < 0 ? (dir > 0 ? first : rv.notes[rv.notes.length - 1]) : rv.notes[at + dir];
     if (id) this.goNote(id);
+  }
+
+  /** Sets (or with `d` null removes) a finding's decision; a decided finding folds to one line. */
+  decide(n: ViewNote, d: Decision | null) {
+    this.setState((st) => {
+      const dec = { ...st.dec };
+      if (d) dec[n.key] = d; else delete dec[n.key];
+      const openNotes = new Set(st.openNotes);
+      openNotes.delete(n.id);
+      return { dec, openNotes };
+    });
+    putState({ decisions: { [n.key]: d } });
+  }
+
+  /** A, D, L: decides the current finding, then moves to the next undecided one after it, wrapping. */
+  decideCur(d: Decision) {
+    const rv = this.D.review, id = this.state.curNote;
+    if (rv.state !== "ok" || !id) return;
+    const n = this.noteById[id]!.n;
+    this.decide(n, d);
+    const at = rv.notes.indexOf(id);
+    for (let k = 1; k < rv.notes.length; k++) {
+      const next = rv.notes[(at + k) % rv.notes.length]!;
+      if (this.state.dec[this.noteById[next]!.n.key]) continue;
+      // The fold moves everything below it: the target's place is known after the next measure.
+      this.afterMeasure = () => this.goNote(next);
+      return;
+    }
   }
 
   /** The next card after the current one that is not fully reviewed, wrapping round. */
   nextUnreviewed() {
-    const n = this.D.order.length;
+    const n = this.order.length;
     for (let k = 1; k < n; k++) {
       const i = (this.state.cur + k) % n;
       if (this.unreviewed(i)) { this.jump(i, 0); return; }
@@ -394,7 +492,7 @@ export default class App extends React.Component<Props, State> {
     const { cur, page } = this.state;
     if (dir > 0) {
       if (page < this.pagesOf(cur) - 1) this.go(cur, page + 1);
-      else if (cur < this.D.order.length - 1) this.go(cur + 1, 0);
+      else if (cur < this.order.length - 1) this.go(cur + 1, 0);
       else this.go(cur, page);
     } else {
       if (page > 0) this.go(cur, page - 1);
@@ -454,7 +552,64 @@ export default class App extends React.Component<Props, State> {
     const rev = new Set(this.state.rev);
     for (const k of keys) { if (on) rev.add(k); else rev.delete(k); }
     this.setState({ rev });
-    putState([...rev]);
+    putState({ reviewed: [...rev] });
+  }
+
+  toggleChecked(key: string) {
+    const on = !this.state.checked.has(key);
+    this.setState((st) => {
+      const checked = new Set(st.checked);
+      if (on) checked.add(key); else checked.delete(key);
+      return { checked };
+    });
+    putState({ checked: { [key]: on } });
+  }
+
+  // ---------- the reader's notes ----------
+  /** Hands the keyboard back to the canvas after the editor. */
+  closeEditor() {
+    this.setState({ editing: null });
+    this.root?.focus({ preventScroll: true });
+  }
+
+  saveNote(text: string) {
+    const ed = this.state.editing;
+    const t = text.trim();
+    if (!ed || !t) { this.closeEditor(); return; }
+    const id = ed.id ?? newNoteId();
+    const { card, path, side, line, row } = ed;
+    this.setState((st) => {
+      const own = st.own.filter((x) => x.id !== id);
+      own.push({ id, path, side, line, row, text: t, card });
+      return { own };
+    });
+    putState({ notes: { [id]: { path, side, line, text: t } } });
+    this.closeEditor();
+  }
+
+  deleteNote(id: string) {
+    this.setState((st) => ({ own: st.own.filter((x) => x.id !== id), editing: st.editing?.id === id ? null : st.editing }));
+    putState({ notes: { [id]: null } });
+  }
+
+  rnoteView(n: OwnNote): RNoteV {
+    return {
+      id: n.id, text: n.text, loc: readerLoc(n),
+      edit: () => this.setState({ editing: { card: n.card, path: n.path, side: n.side, line: n.line, row: n.row, id: n.id } }),
+      del: () => this.deleteNote(n.id),
+    };
+  }
+
+  /** `cur` is the id of the current finding, which is outlined. */
+  noteView(n: ViewNote, cur: string | null): NoteV {
+    const dec = this.state.dec[n.key];
+    return {
+      id: n.id, cls: `fp${n.priority}${n.id === cur ? " ncur" : ""}${dec === "disagree" ? " ndis" : ""}`, pri: `P${n.priority}`,
+      basis: n.basis === "reproduced" ? "Reproduced" : "By reading", title: n.title, body: n.body, loc: noteLoc(n),
+      dec: dec ? DEC_DONE[dec] : "", fold: !!dec && !this.state.openNotes.has(n.id),
+      reopen: () => this.setState((st) => ({ openNotes: new Set(st.openNotes).add(n.id) })),
+      decide: this.readOnly ? null : DECISIONS.map(({ d, label }) => ({ label, on: dec === d, act: () => this.decide(n, dec === d ? null : d) })),
+    };
   }
 
   allIn(keys: string[]) { return keys.length > 0 && keys.every((k) => this.state.rev.has(k)); }
@@ -493,12 +648,13 @@ export default class App extends React.Component<Props, State> {
 
   // ---------- view building ----------
   /**
-   * While a card is folded, the blocks holding one of its findings (by path) and the findings drawn with them.
-   * A block counts only when its rows are loaded.
+   * While a card is folded, the blocks holding one of its findings or of the reader's notes (by path), and those
+   * drawn with them: finding ids, and reader's note ids prefixed "r:". A block counts only when its rows are loaded.
    */
-  findingBlocks(c: ViewCard) {
+  findingBlocks(c: ViewCard, own: OwnNote[]) {
     const blocks = new Map<string, Set<number>>(), inline = new Set<string>();
-    for (const n of c.notes) {
+    const items = [...c.notes.map((n) => ({ id: n.id, path: n.path, row: n.row })), ...own.map((n) => ({ id: `r:${n.id}`, path: n.path, row: n.row }))];
+    for (const n of items) {
       const f = n.row < 0 ? undefined : c.files.find((v) => v.path === n.path);
       const bi = f ? f.blocks.findIndex((b) => b.s <= n.row && n.row <= b.e) : -1;
       const cache = this.rows.get(n.path);
@@ -516,8 +672,17 @@ export default class App extends React.Component<Props, State> {
     return { blocks, inline };
   }
 
-  /** `only` and `inline` narrow a folded card's file to the blocks and findings of findingBlocks(). */
-  fileRows(c: ViewCard, f: ViewFile, anc: Anc, cardDone: boolean, only?: Set<number>, inline?: Set<string>): RowV[] {
+  /** The editor where `ed` is open. */
+  editorView(ed: Editing): EditorV {
+    return {
+      id: `${ed.card}|${ed.path}|${ed.row}|${ed.id ?? ""}`,
+      initial: ed.id ? this.state.own.find((x) => x.id === ed.id)?.text ?? "" : "",
+      save: (t) => this.saveNote(t), cancel: () => this.closeEditor(), resized: () => this.measure(),
+    };
+  }
+
+  /** `only` and `inline` narrow a folded card's file to the blocks and notes of findingBlocks(). `own` are the card's reader's notes. */
+  fileRows(c: ViewCard, f: ViewFile, anc: Anc, cardDone: boolean, ownNotes: OwnNote[], only?: Set<number>, inline?: Set<string>): RowV[] {
     const st = this.state;
     const N = f.total;
     const cache = this.rows.get(f.path) ?? [];
@@ -526,7 +691,9 @@ export default class App extends React.Component<Props, State> {
     const rows: RowV[] = [];
     const cur = st.curNote;
     const notes = c.notes.filter((n) => n.path === f.path && (!inline || inline.has(n.id)));
-    for (const n of notes) if (n.row < 0) rows.push({ note: noteView(n, cur) });
+    const ed = st.editing && st.editing.card === c.id && st.editing.path === f.path ? st.editing : null;
+    const mineR = ownNotes.filter((n) => n.path === f.path && n.id !== ed?.id && (!inline || inline.has(`r:${n.id}`)));
+    for (const n of notes) if (n.row < 0) rows.push({ note: this.noteView(n, cur) });
     const hh = (b: Block) => {
       const on = cardDone || this.allIn(b.keys);
       rows.push({ hh: true, label: b.label, adds: b.adds, dels: b.dels, cls: on ? "on" : "", btn: on ? "Block reviewed" : "Mark block", toggle: this.readOnly ? null : () => this.toggleBlock(b) });
@@ -575,15 +742,22 @@ export default class App extends React.Component<Props, State> {
           // The lines a finding is about carry its priority colour in the gutter; the worst one wins.
           let pri = 4;
           for (const nt of notes) {
+            if (st.dec[nt.key] === "disagree") continue;
             const num = nt.side === "new" ? (sign === "-" ? null : n) : sign === "+" ? null : o;
             if (nt.lines && num !== null && num >= nt.lines[0] && num <= nt.lines[1]) pri = Math.min(pri, nt.priority);
           }
           if (pri < 4) cls += ` fd fp${pri}`;
           const shown = sign === "-" ? "" : n ?? "";
-          rows.push({ ln: true, cls, o: o ?? "", n: shown, sg: sign === "-" ? "−" : sign === " " ? "" : sign, toks, anc: ak });
+          const side = sign === "+" ? "new" : "old", line = sign === "+" ? n : o;
+          const addNote = !this.readOnly && mine && (sign === "+" || sign === "-") && line !== null
+            ? () => this.setState({ editing: { card: c.id, path: f.path, side, line, row: i } })
+            : null;
+          rows.push({ ln: true, cls, o: o ?? "", n: shown, sg: sign === "-" ? "−" : sign === " " ? "" : sign, toks, anc: ak, add: addNote });
         }
         // After its last line, also while that row is not loaded or not drawn on this card.
-        for (const nt of notes) if (nt.row === i) rows.push({ note: noteView(nt, cur) });
+        for (const nt of notes) if (nt.row === i) rows.push({ note: this.noteView(nt, cur) });
+        for (const rn of mineR) if (rn.row === i) rows.push({ rnote: this.rnoteView(rn) });
+        if (ed && ed.row === i) rows.push({ editor: this.editorView(ed) });
       }
     });
     if (merged.length) {
@@ -599,7 +773,7 @@ export default class App extends React.Component<Props, State> {
 
   cardView(c: ViewCard, curId: string, nxId: string | undefined, anc: Anc): CardV {
     const st = this.state;
-    const idx = this.D.order.indexOf(c.id);
+    const idx = this.order.indexOf(c.id);
     const done = this.cardDone(c);
     const isCtx = c.kind === "context";
     const open = !c.folded || !!st.unfold[c.id];
@@ -613,23 +787,28 @@ export default class App extends React.Component<Props, State> {
     const lines = this.cardLines(c);
     const partial = !done && !isCtx && lines.rev > 0 ? `${lines.rev} of ${lines.total} lines` : "";
     const adds = c.files.reduce((s, f) => s + f.adds, 0), dels = c.files.reduce((s, f) => s + f.dels, 0);
-    // Folded, a card still shows the blocks its findings are on.
-    const part = open ? null : this.findingBlocks(c);
+    const own = st.own.filter((n) => n.card === c.id);
+    // Folded, a card still shows the blocks its findings and the reader's notes are on.
+    const part = open ? null : this.findingBlocks(c, own);
     const shown = part ? c.files.filter((f) => part.blocks.has(f.path)) : c.files;
     const files = shown.map((f) => ({
       path: f.oldPath ? `${f.oldPath} → ${f.path}` : f.path,
       note: f.note ? NOTE_LABEL[f.note]! : "",
       ws: f.ws ? `~${f.ws} whitespace` : "",
       adds: f.adds, dels: f.dels, hasStat: !isCtx,
-      rows: this.fileRows(c, f, anc, done, part?.blocks.get(f.path), part?.inline),
+      rows: this.fileRows(c, f, anc, done, own, part?.blocks.get(f.path), part?.inline),
     }));
     let rest = adds + dels;
     if (part) for (const f of shown) for (const bi of part.blocks.get(f.path)!) rest -= f.blocks[bi]!.adds + f.blocks[bi]!.dels;
     const some = !!part && shown.length > 0;
     const more = c.files.length - shown.length;
     const b0 = isCtx ? c.files[0]?.blocks[0] : undefined;
+    const undecided = c.notes.filter((n) => !st.dec[n.key]);
+    const above = part ? own.filter((n) => !part.inline.has(`r:${n.id}`)) : [];
+    const edAbove = st.editing && above.some((n) => n.id === st.editing!.id) ? st.editing : null;
     return {
-      id: c.id, cls, kindLabel: KIND_LABEL[c.kind] ?? c.kind, title: c.title, why: c.why, attn: c.attention,
+      id: c.id, cls, kindLabel: KIND_LABEL[c.kind] ?? c.kind, title: c.title, why: c.why,
+      attn: c.attention.map((a) => ({ ...a, on: st.checked.has(a.key), toggle: this.readOnly ? null : () => this.toggleChecked(a.key) })),
       hasStats: !isCtx, adds, dels, isCtx,
       ctxRange: b0?.label ?? "",
       go: () => this.jump(idx, 0),
@@ -644,9 +823,12 @@ export default class App extends React.Component<Props, State> {
       foldBtn: open ? "Fold" : some ? "Show all" : "Show changes",
       fold: () => this.toggleFold(c, open),
       farMeta: isCtx ? "Context" : `${KIND_LABEL[c.kind] ?? c.kind}  +${adds} −${dels}`,
-      notes: part ? c.notes.filter((n) => !part.inline.has(n.id)).map((n) => noteView(n, st.curNote)) : [],
-      farFind: c.notes.length ? plural(c.notes.length, "finding") : "",
-      farFindCls: c.notes.length ? `fp${Math.min(...c.notes.map((n) => n.priority))}` : "",
+      notes: part ? c.notes.filter((n) => !part.inline.has(n.id)).map((n) => this.noteView(n, st.curNote)) : [],
+      farFind: undecided.length ? plural(undecided.length, "finding") : "",
+      farFindCls: undecided.length ? `fp${Math.min(...undecided.map((n) => n.priority))}` : "",
+      rnotes: above.filter((n) => n.id !== edAbove?.id).map((n) => this.rnoteView(n)),
+      editor: edAbove ? this.editorView(edAbove) : null,
+      farNotes: own.length ? plural(own.length, "note") : "",
     };
   }
 
@@ -722,7 +904,7 @@ export default class App extends React.Component<Props, State> {
     const x = (e.clientX - b.left) / s, y = (e.clientY - b.top) / s;
     const [p0, , , p3] = c.p;
     const far = Math.hypot(x - p0[0], y - p0[1]) < Math.hypot(x - p3[0], y - p3[1]) ? c.a.to : c.a.from;
-    const i = this.D.order.indexOf(far.card);
+    const i = this.order.indexOf(far.card);
     if (i >= 0) this.jump(i, 0, this.lineY(g, far) ?? undefined);
   }
 
@@ -771,8 +953,8 @@ export default class App extends React.Component<Props, State> {
   renderVals(): ViewProps {
     const st = this.state;
     const D = this.D;
-    const curId = D.order[st.cur]!;
-    const nxId = D.order[st.cur + 1];
+    const curId = this.order[st.cur]!;
+    const nxId = this.order[st.cur + 1];
     const anc: Anc = {};
     for (const a of D.arrows) {
       const hot = curId !== "overview" && (a.from.card === curId || a.to.card === curId);
@@ -815,7 +997,7 @@ export default class App extends React.Component<Props, State> {
         pct: s.tot ? Math.round(100 * s.rev / s.tot) : 0,
         cols: g.cols.map((col) => ({
           step: col.step
-            ? { ...col.step, first: col.cards[0]!, cls: col.step.n === curStep ? "cur" : "", go: () => this.jump(D.order.indexOf(col.cards[0]!), 0) }
+            ? { ...col.step, first: col.cards[0]!, cls: col.step.n === curStep ? "cur" : "", go: () => this.jump(this.order.indexOf(col.cards[0]!), 0) }
             : null,
           cards: col.cards.map((id) => this.cardView(this.byId[id]!, curId, nxId, anc)),
         })),
@@ -825,7 +1007,7 @@ export default class App extends React.Component<Props, State> {
 
     const ovGroups = D.groups.slice().sort((a, b) => Number(a.warn) - Number(b.warn) || a.n - b.n).map((g) => {
       const s = gstat[g.id]!;
-      const firstIdx = Math.min(...g.cols.flatMap((col) => col.cards.map((id) => D.order.indexOf(id))));
+      const firstIdx = Math.min(...g.cols.flatMap((col) => col.cards.map((id) => this.order.indexOf(id))));
       return {
         key: g.id,
         n: g.warn ? "!" : String(g.n), title: g.title, warn: g.warn ? "warn" : "",
@@ -834,7 +1016,7 @@ export default class App extends React.Component<Props, State> {
         prog: this.readOnly ? "" : `${s.rev}/${s.tot}`,
         go: () => this.jump(isFinite(firstIdx) ? firstIdx : 0, 0),
         steps: g.cols.flatMap((col) => (col.step
-          ? [{ n: col.step.n, title: col.step.title, cls: col.step.n === curStep ? "cur" : "", go: () => this.jump(D.order.indexOf(col.cards[0]!), 0) }]
+          ? [{ n: col.step.n, title: col.step.title, cls: col.step.n === curStep ? "cur" : "", go: () => this.jump(this.order.indexOf(col.cards[0]!), 0) }]
           : [])),
       };
     });
@@ -849,6 +1031,8 @@ export default class App extends React.Component<Props, State> {
       : null;
     const rv = D.review;
     const blocking = rv.state === "ok" ? rv.notes.filter((id) => this.noteById[id]!.n.priority <= 1).length : 0;
+    const decOf = (id: string) => st.dec[this.noteById[id]!.n.key];
+    const nDecided = rv.state === "ok" ? rv.notes.filter((id) => decOf(id)).length : 0;
     // The validator lets "incorrect" stand without a P0 or P1 finding; there is then nothing to count.
     const verdict = rv.state !== "ok" ? "" : rv.verdict === "correct" ? "No blocking findings" : blocking ? plural(blocking, "blocking finding") : "Marked incorrect";
     const review: ReviewV = rv.state === "none"
@@ -859,12 +1043,16 @@ export default class App extends React.Component<Props, State> {
           state: "ok", verdict, verdictCls: rv.verdict, summary: rv.summary,
           checks: rv.checks.map((c) => ({ cls: CHECK_CLS[c.kind], label: CHECK_LABEL[c.kind], command: c.command, at: c.at ?? "", notes: c.notes })),
           passed: rv.passed, unrun: rv.checks.length + rv.passed.length === 0,
+          findHead: this.readOnly ? "Findings" : `Findings  ·  ${nDecided} of ${rv.notes.length} decided`,
           findings: rv.notes.map((id) => {
-            const v = noteView(this.noteById[id]!.n, null);
-            return { id, cls: v.cls, pri: v.pri, title: v.title, loc: v.loc, go: () => this.goNote(id) };
+            const n = this.noteById[id]!.n, d = decOf(id);
+            return { id, cls: `fp${n.priority}${d === "disagree" ? " ndis" : ""}`, pri: `P${n.priority}`, title: n.title, loc: noteLoc(n), dec: d ? DEC_DONE[d] : "", go: () => this.goNote(id) };
           }),
         };
-    const farReview = rv.state === "ok" ? `Review: ${verdict.toLowerCase()}  ·  ${plural(rv.notes.length, "finding")}` : "";
+    const farReview = rv.state === "ok"
+      ? `Review: ${verdict.toLowerCase()}  ·  ${plural(rv.notes.length, "finding")}${this.readOnly ? "" : `  ·  ${rv.notes.length - nDecided} undecided`}`
+      : "";
+    const stop = curCard && !this.readOnly ? this.blocker(curCard) : undefined;
 
     return {
       setRoot: this.setRoot, setWorld: this.setWorld, setArrows: this.setArrows, onKey: this.onKey, onFocus: this.onFocus, onBlur: this.onBlur,
@@ -874,15 +1062,15 @@ export default class App extends React.Component<Props, State> {
       prMeta: `${plural(D.pr.files, "file")}  ·  +${D.pr.adds} −${D.pr.dels}${D.pr.ws ? `  ·  ~${D.pr.ws} whitespace-only` : ""}`,
       banner,
       ovFarLine: [far, farReview].filter(Boolean).join("  ·  "), ovHeading: heading, review,
-      ovGroups, rows,
+      ovGroups, rows, wrap: this.readOnly ? null : this.wrapView(curId, rev, tot, cardsDone, cardsTot, nChanges > 0),
       arrows: this.arrowViews(curId),
       pctW: pct + "%",
       progText: `${rev} of ${tot} lines`,
       progCards: `${cardsDone}/${cardsTot} cards`,
-      posText: curStep ? `Step ${curStep} of ${this.steps}` : `${st.cur + 1}/${D.order.length}`,
-      posTitle: curCard ? curCard.title : "Overview",
+      posText: curStep ? `Step ${curStep} of ${this.steps}` : `${st.cur + 1}/${this.order.length}`,
+      posTitle: curCard ? curCard.title : curId === WRAPUP ? "Wrap-up" : "Overview",
       pageText: pages > 1 ? `part ${st.page + 1} of ${pages}` : "",
-      markLabel: curId === "overview" ? "Start reading" : curDone ? "Reviewed · next" : "Mark reviewed",
+      markLabel: curId === WRAPUP ? "" : curId === "overview" ? "Start reading" : stop ? `Go to P${stop.priority} finding` : curDone ? "Reviewed · next" : "Mark reviewed",
       markCls: curDone ? "primary on" : "primary",
       next: this.next, prev: this.prev, markCur: this.markCur, fit: this.fit, zoomIn: this.zoomIn, zoomOut: this.zoomOut,
       zoom: st.zoom,
@@ -890,6 +1078,53 @@ export default class App extends React.Component<Props, State> {
       panel: st.panel, toggleSettings: this.toggleSettings, toggleHelp: this.toggleHelp,
       themes: THEMES.map((t) => ({ id: t.id, label: t.label, on: t.id === st.settings.theme, pick: () => this.setTheme(t.id) })),
       readOnly: this.readOnly,
+    };
+  }
+
+  wrapView(curId: string, rev: number, tot: number, cardsDone: number, cardsTot: number, story: boolean): WrapV {
+    const D = this.D, st = this.state, rv = D.review;
+    const goCard = (id: string) => () => this.jump(this.order.indexOf(id), 0);
+    const pos = new Map(this.order.map((id, i) => [id, i]));
+    const unrev = this.order.flatMap((id, i) => (this.unreviewed(i) ? [{ id, title: this.byId[id]!.title, go: goCard(id) }] : []));
+    let finds: WrapV["finds"] = null;
+    const agreed: { pri: string; loc: string; title: string; body: string }[] = [];
+    if (rv.state === "ok") {
+      const heads: [Decision | undefined, string][] = [["agree", "Agreed"], ["disagree", "Disagreed"], ["later", "Later"], [undefined, "Undecided"]];
+      finds = heads.map(([d, head]) => ({
+        head,
+        items: rv.notes.filter((id) => st.dec[this.noteById[id]!.n.key] === d).map((id) => {
+          const n = this.noteById[id]!.n;
+          return { id, cls: `fp${n.priority}`, pri: `P${n.priority}`, title: n.title, loc: noteLoc(n), go: () => this.goNote(id) };
+        }),
+      })).filter((g) => g.items.length);
+      for (const id of rv.notes) {
+        const n = this.noteById[id]!.n;
+        if (st.dec[n.key] === "agree") agreed.push({ pri: `P${n.priority}`, loc: noteLoc(n), title: n.title, body: n.body });
+      }
+    }
+    const attn = D.order.flatMap((id) => {
+      const c = this.byId[id];
+      return c ? c.attention.filter((a) => !st.checked.has(a.key)).map((a) => ({ key: a.key, text: a.text, card: c.title, go: goCard(id) })) : [];
+    });
+    const fileAt = (n: OwnNote) => this.byId[n.card]!.files.findIndex((f) => f.path === n.path);
+    const own = st.own.slice().sort((a, b) => pos.get(a.card)! - pos.get(b.card)! || fileAt(a) - fileAt(b) || a.row - b.row);
+    const md = wrapupMarkdown({
+      title: story ? D.pr.title : null, base: D.pr.base, head: D.pr.head, reviewed: rev, total: tot,
+      findings: agreed, notes: own.map((n) => ({ loc: readerLoc(n), text: n.text })),
+    });
+    const copied = st.copied?.md === md ? st.copied : null;
+    return {
+      cls: curId === WRAPUP ? "cur" : this.order[st.cur + 1] === WRAPUP ? "nx" : "",
+      farLine: `${rev} of ${tot} lines reviewed`,
+      line: `${rev} of ${tot} changed lines reviewed  ·  ${cardsDone} of ${cardsTot} cards`,
+      unrev, finds, attn,
+      notes: own.map((n) => ({ id: n.id, text: n.text, loc: readerLoc(n), go: () => this.goOwn(n) })),
+      md,
+      copy: () => navigator.clipboard.writeText(md).then(
+        () => this.setState({ copied: { md, ok: true } }),
+        () => this.setState({ copied: { md, ok: false } }),
+      ),
+      copyLabel: !copied ? COPY : copied.ok ? "Copied" : "Select the text above to copy",
     };
   }
 

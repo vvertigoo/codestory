@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { prepare } from "../src/cli/prepare.ts";
 import { validate } from "../src/cli/validate.ts";
@@ -9,8 +10,12 @@ import { packRows } from "../src/viewer/server/layout.ts";
 import { startServer } from "../src/viewer/server/server.ts";
 import { changedSpans } from "../src/viewer/server/intraline.ts";
 import { Source } from "../src/viewer/server/source.ts";
+import { parsePatch, patchState, readState } from "../src/viewer/server/state.ts";
+import { wrapupMarkdown } from "../src/viewer/client/wrapup.ts";
 import { buildSnapshot, buildView, fileRowsFor, joinChecks } from "../src/viewer/server/view.ts";
-import type { Row, ViewData } from "../src/viewer/types.ts";
+import type { Row, State, ViewData } from "../src/viewer/types.ts";
+
+const EMPTY: State = { reviewed: [], decisions: {}, checked: [], notes: [] };
 import { demoRepo, demoReviewTemplate, demoStoryTemplate, edgeRepo, fillStory, git, type TempRepo } from "./helpers/repo.ts";
 
 describe("layout", () => {
@@ -37,11 +42,11 @@ describe("view", () => {
   });
   afterAll(() => r.cleanup());
 
-  async function view(st: Story | null, findings: { code: string; pointer: string; message: string }[] = [], rep: ReportLoad = { present: false }) {
+  async function view(st: Story | null, findings: { code: string; pointer: string; message: string }[] = [], rep: ReportLoad = { present: false }, state: State = EMPTY) {
     const src = new Source(rev.repo, rev.manifest);
     await src.loadAll();
     if (st) await src.loadHead(st.nodes.flatMap((n) => (n.refs ?? []).map((x) => x.file)));
-    return { v: buildView({ manifest: rev.manifest, story: st, findings, report: rep, reviewed: [], src }), src };
+    return { v: buildView({ manifest: rev.manifest, story: st, findings, report: rep, state, src }), src };
   }
 
   /** Every changed line is inside a block of a card that can mark its key (or in a folded lazy file). */
@@ -140,6 +145,36 @@ describe("view", () => {
     expect(v.order).toEqual(["overview", "login", "session", "limiter", "tests", "config", "rename", "ttl", "x:0"]);
   });
 
+  test("finding and attention keys are distinct and the same on another build", async () => {
+    const keys = (v: ViewData) => v.cards.flatMap((c) => [...c.notes.map((n) => n.key), ...c.attention.map((a) => a.key)]);
+    const a = keys((await view(story, [], report)).v), b = keys((await view(story, [], report)).v);
+    expect(a.length).toBeGreaterThan(3);
+    expect(new Set(a).size).toBe(a.length);
+    expect(b).toEqual(a);
+  });
+
+  test("a reader's note on a changed line is on the one card that shows it, in story and plain modes", async () => {
+    const { src } = await view(story);
+    const path = "src/auth/login.ts";
+    const total = (await view(story)).v.cards.flatMap((c) => c.files).find((f) => f.path === path)!.total;
+    const rows = fileRowsFor({ manifest: rev.manifest, story, findings: [], src }, path, 0, total - 1)!;
+    const row = rows.findIndex((x) => x[0] === "+");
+    const line = rows[row]![2] as number;
+    const state: State = { ...EMPTY, notes: [{ id: "abcd1234", path, side: "new", line, text: "why?" }] };
+    for (const st of [story, null]) {
+      const { v } = await view(st, [], report, state);
+      const holders = v.cards.filter((c) => c.reader.length);
+      expect(holders).toHaveLength(1);
+      expect(holders[0]!.reader).toEqual([{ id: "abcd1234", path, side: "new", line, text: "why?", row }]);
+    }
+    // An unchanged line is on no card.
+    const ctx = rows.findIndex((x) => x[0] === " ");
+    const off: State = { ...EMPTY, notes: [{ id: "abcd5678", path, side: "new", line: rows[ctx]![2] as number, text: "x" }] };
+    expect((await view(story, [], report, off)).v.cards.some((c) => c.reader.length)).toBe(false);
+    const snap = buildSnapshot({ manifest: rev.manifest, story, findings: [], report, src });
+    expect([snap.view.decisions, snap.view.checked, snap.view.cards.some((c) => c.reader.length)]).toEqual([{}, [], false]);
+  });
+
   test("checks: one fact per command, or its runs as written when it ran more than once on a side", () => {
     const run = (command: string, at: "head" | "base", result: "pass" | "fail" | "not-run", note?: string) => ({ command, at, result, ...(note ? { note } : {}) });
     expect(joinChecks([])).toEqual({ checks: [], passed: [] });
@@ -224,7 +259,7 @@ describe("whitespace-only changes", () => {
       expect(readFileSync(join(rev.dir, "diff.txt"), "utf8")).toContain("ctx     2     2 |     int b;");
       const src = new Source(rev.repo, rev.manifest);
       await src.loadAll();
-      const input = { manifest: rev.manifest, story: null, findings: [], report: { present: false as const }, reviewed: [], src };
+      const input = { manifest: rev.manifest, story: null, findings: [], report: { present: false as const }, state: EMPTY, src };
       const v = buildView(input);
       const fileOf = (p: string) => v.cards.flatMap((c) => c.files).find((f) => f.path === p)!;
       expect(fileOf("ws-only.c")).toMatchObject({ note: "whitespace", ws: 2, adds: 0, dels: 0 });
@@ -264,6 +299,27 @@ describe("server", () => {
     try {
       const v = (await (await fetch(`${s.url}api/view`)).json()) as ViewData;
       expect([...v.reviewed].sort()).toEqual(["H17", "H22"]);
+    } finally { s.stop(); }
+  });
+
+  test("decisions, checks and notes persist; a bad patch answers 400 and changes nothing", async () => {
+    let s = await startServer(dir, 0);
+    const put = (body: unknown) => fetch(`${s.url}api/state`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const note = { path: "src/auth/login.ts", side: "new", line: 3, text: "a note" };
+    try {
+      expect((await put({ decisions: { k1: "agree" }, checked: { a1: true }, notes: { abcd1234: note } })).ok).toBe(true);
+      const before = readFileSync(join(dir, "state.json"), "utf8");
+      const bad = await put({ verdict: "x" });
+      expect(bad.status).toBe(400);
+      expect(((await bad.json()) as { error: string }).error).toContain("verdict");
+      expect((await put({ notes: { abcd1234: { ...note, text: "x".repeat(1001) } } })).status).toBe(400);
+      expect(readFileSync(join(dir, "state.json"), "utf8")).toBe(before);
+    } finally { s.stop(); }
+    s = await startServer(dir, 0);
+    try {
+      const v = (await (await fetch(`${s.url}api/view`)).json()) as ViewData;
+      expect(v.decisions).toEqual({ k1: "agree" });
+      expect(v.checked).toEqual(["a1"]);
     } finally { s.stop(); }
   });
 
@@ -378,5 +434,66 @@ describe("prepare", () => {
       writeFileSync(join(dir, "review.json"), fillStory(demoReviewTemplate(), vars));
       expect(run(false, true)).toEqual({ code: 0, out: "review.json is valid." });
     } finally { console.log = log; r.cleanup(); }
+  });
+});
+
+describe("state", () => {
+  let dir: string;
+  beforeAll(() => { dir = mkdtempSync(join(tmpdir(), "cs-state-")); });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const file = () => join(dir, "state.json");
+
+  test("an old file with only marks loads, and bad entries are dropped", () => {
+    writeFileSync(file(), JSON.stringify({ reviewed: ["H1"] }));
+    expect(readState(dir)).toEqual({ reviewed: ["H1"], decisions: {}, checked: [], notes: [] });
+    writeFileSync(file(), JSON.stringify({
+      reviewed: ["H1", 3], decisions: { a: "agree", b: "maybe" }, checked: ["c", null],
+      notes: [{ id: "abcd1234", path: "p", side: "new", line: 2, text: " t " }, { id: "X!", path: "p", side: "new", line: 2, text: "t" }, { id: "abcd5678", path: "p", side: "mid", line: 2, text: "t" }],
+    }));
+    expect(readState(dir)).toEqual({ reviewed: ["H1"], decisions: { a: "agree" }, checked: ["c"], notes: [{ id: "abcd1234", path: "p", side: "new", line: 2, text: "t" }] });
+  });
+
+  test("a note on a line no card shows stays in the file through other patches", () => {
+    rmSync(file(), { force: true });
+    patchState(dir, { notes: { abcd1234: { path: "p", side: "new", line: 1, text: "kept" } } });
+    patchState(dir, { reviewed: ["H1"], decisions: { a: "agree" } });
+    expect(readState(dir).notes).toEqual([{ id: "abcd1234", path: "p", side: "new", line: 1, text: "kept" }]);
+  });
+
+  test("patches set, replace and remove entries; untouched fields stay", () => {
+    rmSync(file(), { force: true });
+    const note = { path: "p", side: "old" as const, line: 4, text: "one" };
+    patchState(dir, { reviewed: ["H2", "H1", "H2"], decisions: { a: "agree" }, checked: { c: true }, notes: { abcd1234: note } });
+    patchState(dir, { decisions: { a: "later", b: "disagree" }, notes: { abcd1234: { ...note, text: "two" } } });
+    expect(readState(dir)).toEqual({ reviewed: ["H1", "H2"], decisions: { a: "later", b: "disagree" }, checked: ["c"], notes: [{ id: "abcd1234", ...note, text: "two" }] });
+    patchState(dir, { decisions: { a: null, b: null }, checked: { c: false }, notes: { abcd1234: null } });
+    expect(readState(dir)).toEqual({ reviewed: ["H1", "H2"], decisions: {}, checked: [], notes: [] });
+    expect(JSON.parse(readFileSync(file(), "utf8"))).toEqual({ reviewed: ["H1", "H2"] });
+  });
+
+  test("a patch with an unknown key, a bad decision or a long note is refused by name", () => {
+    expect(parsePatch({ foo: 1 })).toBe('unknown key "foo"');
+    expect(typeof parsePatch({ decisions: { a: "maybe" } })).toBe("string");
+    expect(typeof parsePatch({ notes: { abcd1234: { path: "p", side: "new", line: 1, text: "x".repeat(1001) } } })).toBe("string");
+    expect(parsePatch({ reviewed: ["H1"] })).toEqual({ reviewed: ["H1"] });
+  });
+});
+
+describe("wrap-up markdown", () => {
+  const base = "1111111aaaa", head = "2222222bbbb";
+  test("agreed findings and notes, with bodies kept inside their items", () => {
+    expect(wrapupMarkdown({
+      title: "Rate limits", base, head, reviewed: 3, total: 10,
+      findings: [{ pri: "P1", loc: "a.ts:5", title: "Off by one", body: "First.\n\nSecond." }],
+      notes: [{ loc: "b.ts:2 (old)", text: "why\nthis" }],
+    })).toBe([
+      "## Review: Rate limits", "", "`1111111..2222222` · 3 of 10 changed lines reviewed", "",
+      "### Findings", "", "- **P1** `a.ts:5` Off by one", "  First.", "", "  Second.", "",
+      "### Notes", "", "- `b.ts:2 (old)` why", "  this", "",
+    ].join("\n"));
+  });
+  test("nothing agreed and no story: no sections, the range as the heading", () => {
+    expect(wrapupMarkdown({ title: null, base, head, reviewed: 0, total: 1, findings: [], notes: [] }))
+      .toBe("## Review: 1111111..2222222\n\n`1111111..2222222` · 0 of 1 changed lines reviewed\n");
   });
 });
